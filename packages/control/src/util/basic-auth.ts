@@ -37,18 +37,14 @@ export function generatePassword(length = GENERATED_PASSWORD_LENGTH): string {
 }
 
 /**
- * The limit on requests to an app that has basic auth, per source address
- * (Traefik rateLimit, a token bucket). A page with its scripts, styles and
- * images is a burst; a password guesser is a stream.
- *
- * - `average` / `period`: the sustained rate, 2 requests a second = 120 a
- *   minute per address.
- * - `burst`: 100 requests at once pass untouched, which covers a page load with
- *   dozens of assets (an SPA with 60-80 chunks included).
- * Over the limit Traefik answers 429. Every request counts, not only wrong
- * passwords (Traefik cannot tell them apart before the auth check).
+ * A flood guard in front of the basic-auth check, NOT the brute-force
+ * protection (that is auth/basic-gate.ts, which counts only wrong guesses).
+ * Every request to an app with basic auth now costs a call to control, so
+ * Traefik refuses an obvious flood first: 100 a second sustained per source
+ * address, bursts of 500. A person or an app does not come near that; a page
+ * with dozens of assets is a burst far below it.
  */
-export const BASIC_AUTH_RATE = { average: 2, period: "1s", burst: 100 } as const;
+export const BASIC_AUTH_FLOOD_GUARD = { average: 100, period: "1s", burst: 500 } as const;
 
 /**
  * How many proxies sit between the internet and Traefik (Cloudflare = 1).

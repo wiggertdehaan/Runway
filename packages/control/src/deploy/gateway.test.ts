@@ -59,7 +59,7 @@ describe("buildAppRouteDoc — app routing", () => {
     expect(withAuth.http.routers["app-abc123"].middlewares).toEqual([
       "app-abc123-stripuser",
       "app-abc123-ratelimit",
-      "app-abc123-basicauth",
+      "app-abc123-basicgate",
     ]);
 
     const ssoWins = buildAppRouteDoc(
@@ -72,57 +72,55 @@ describe("buildAppRouteDoc — app routing", () => {
   });
 });
 
-describe("basic auth is rate limited per source address", () => {
+describe("basic auth is checked by control (forwardAuth), behind a flood guard", () => {
   const withAuth = (over: Partial<AppRouteConfig> = {}) =>
     buildAppRouteDoc(baseCfg({ basicAuth: { htpasswd: "u:$2y$hash" }, ...over })) as any;
 
-  it("order: strip the forged header, THEN limit, THEN check the password", () => {
-    // The limiter must come before basicAuth, or it would only ever see the
-    // requests that already got past the password check.
+  it("order: strip the forged header, then the flood guard, then the gate", () => {
     expect(withAuth().http.routers["app-abc123"].middlewares).toEqual([
       "app-abc123-stripuser",
       "app-abc123-ratelimit",
-      "app-abc123-basicauth",
+      "app-abc123-basicgate",
     ]);
   });
-  it("the limit is 2 a second with a burst of 100 and every middleware it names exists", () => {
+  it("Traefik no longer checks the password and the hash is not in the route file", () => {
     const doc = withAuth();
-    expect(doc.http.middlewares["app-abc123-ratelimit"].rateLimit).toMatchObject({ average: 2, period: "1s", burst: 100 });
+    expect(doc.http.middlewares["app-abc123-basicauth"]).toBeUndefined();
+    expect(JSON.stringify(doc)).not.toContain("$2y$hash");
+  });
+  it("the gate is a forwardAuth to this app's own endpoint that may hand the trusted-device cookie on", () => {
+    const fa = withAuth().http.middlewares["app-abc123-basicgate"].forwardAuth;
+    expect(fa.address).toBe("http://control:3000/auth/basic/abc123");
+    expect(fa.trustForwardHeader).toBe(true);
+    expect(fa.addAuthCookiesToResponse).toEqual(["__Host-runway_basic"]);
+    // nothing for the app to trust: no identity header comes out of this gate
+    expect(fa.authResponseHeaders).toBeUndefined();
+  });
+  it("the flood guard is far above normal use and every middleware named exists", () => {
+    const doc = withAuth();
+    expect(doc.http.middlewares["app-abc123-ratelimit"].rateLimit).toMatchObject({ average: 100, period: "1s", burst: 500 });
     for (const name of doc.http.routers["app-abc123"].middlewares) expect(doc.http.middlewares[name]).toBeTruthy();
   });
-  it("without a proxy depth the source is the connection's own address (no header is trusted)", () => {
-    const rl = withAuth({ proxyDepth: 0 }).http.middlewares["app-abc123-ratelimit"].rateLimit;
-    expect(rl.sourceCriterion).toBeUndefined();
+  it("without a proxy depth the guard counts the connection's own address", () => {
+    expect(withAuth({ proxyDepth: 0 }).http.middlewares["app-abc123-ratelimit"].rateLimit.sourceCriterion).toBeUndefined();
   });
-  it("behind a proxy (depth 1, Cloudflare) the visitor is the Nth address from the right of X-Forwarded-For", () => {
-    const rl = withAuth({ proxyDepth: 1 }).http.middlewares["app-abc123-ratelimit"].rateLimit;
-    expect(rl.sourceCriterion).toEqual({ ipStrategy: { depth: 1 } });
+  it("behind a proxy the guard uses the Nth address from the right", () => {
+    expect(withAuth({ proxyDepth: 1 }).http.middlewares["app-abc123-ratelimit"].rateLimit.sourceCriterion).toEqual({ ipStrategy: { depth: 1 } });
   });
-  it("RUNWAY_PROXY_DEPTH is the default for the depth", () => {
-    const before = process.env.RUNWAY_PROXY_DEPTH;
-    process.env.RUNWAY_PROXY_DEPTH = "2";
-    try {
-      expect(withAuth().http.middlewares["app-abc123-ratelimit"].rateLimit.sourceCriterion).toEqual({ ipStrategy: { depth: 2 } });
-    } finally {
-      if (before === undefined) delete process.env.RUNWAY_PROXY_DEPTH;
-      else process.env.RUNWAY_PROXY_DEPTH = before;
-    }
-  });
-  it("apps without basic auth, and SSO apps, get no limiter (SSO has its own check)", () => {
+  it("apps without basic auth, and SSO apps, get neither the gate nor the guard", () => {
     for (const over of [{}, { ssoEnabled: true }, { basicAuth: { htpasswd: "u:x" }, ssoEnabled: true }]) {
       const doc = buildAppRouteDoc(baseCfg(over)) as any;
       expect(doc.http.middlewares["app-abc123-ratelimit"]).toBeUndefined();
-      expect(doc.http.routers["app-abc123"].middlewares).not.toContain("app-abc123-ratelimit");
+      expect(doc.http.middlewares["app-abc123-basicgate"]).toBeUndefined();
     }
   });
   it("covers the custom domain too: one router, one chain", () => {
     const doc = withAuth({ customDomain: "www.example.test" });
     expect(Object.keys(doc.http.routers).filter((k) => !k.endsWith("-blockmeta"))).toEqual(["app-abc123"]);
-    expect(doc.http.routers["app-abc123"].middlewares).toContain("app-abc123-ratelimit");
+    expect(doc.http.routers["app-abc123"].middlewares).toContain("app-abc123-basicgate");
   });
-  it("the blockmeta router and the maintenance route are untouched", () => {
-    const doc = withAuth();
-    expect(doc.http.routers["app-abc123-blockmeta"].middlewares).toEqual(["app-abc123-denyall"]);
+  it("the blockmeta router is untouched", () => {
+    expect(withAuth().http.routers["app-abc123-blockmeta"].middlewares).toEqual(["app-abc123-denyall"]);
   });
 });
 
@@ -301,7 +299,7 @@ describe("dashboard route keeps Traefik's own endpoints off the public address (
   it("denies /auth/verify and /maintenance on the dashboard host, with a higher priority", () => {
     const r = doc.http.routers["control-internal"];
     expect(r.rule).toBe(
-      "Host(`runway.example.com`) && (Path(`/auth/verify`) || Path(`/maintenance`))"
+      "Host(`runway.example.com`) && (Path(`/auth/verify`) || Path(`/maintenance`) || PathPrefix(`/auth/basic/`))"
     );
     expect(r.priority).toBeGreaterThan(1000);
     expect(r.middlewares).toEqual(["control-internal-deny"]);

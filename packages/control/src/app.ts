@@ -12,6 +12,7 @@ import { llmsRoutes } from "./routes/llms.js";
 import { mcpRoutes } from "./routes/mcp.js";
 import { webRoutes } from "./routes/web.js";
 import { oauthRoutes } from "./routes/oauth.js";
+import { basicGateRoutes } from "./routes/basic-gate.js";
 
 export const app = new Hono();
 
@@ -51,6 +52,7 @@ app.route("/", instanceRoutes);
 
 // OAuth and forward-auth routes (before web so /auth/* matches first)
 app.route("/", oauthRoutes);
+app.route("/", basicGateRoutes);
 
 // Web UI routes
 app.route("/", webRoutes);

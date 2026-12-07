@@ -2131,7 +2131,7 @@ webRoutes.get("/apps/:id", async (c) => {
               <h2>Basic auth</h2>
               <p class="hint" style="margin:0.5rem 0 1rem">
                 Put HTTP basic auth in front of this app at the gateway. The password needs at least 12 characters.
-                Visitors are limited to about 2 requests a second per address (bursts of 100 are fine) to stop password guessing.
+                Only wrong passwords are counted: after 5 from one address that address is locked out for a while. A correct login is never limited, and a browser that logged in is trusted for 30 days.
               </p>
               ${
                 c.req.query("error") === "basic_auth_password"

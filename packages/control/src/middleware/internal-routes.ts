@@ -9,6 +9,7 @@ import { normalizeHost } from "../auth/forward-auth.js";
  *   from the internet it was an oracle: anyone could ask it about any host.
  * - `/maintenance`: the page an app's hosts are rewritten to while the app is
  *   quarantined.
+ * - `/auth/basic/<app id>`: the check in front of an app with basic auth.
  *
  * Traefik reaches both through the service URL (http://control:3000), so the
  * request carries the app's host (maintenance) or `control:3000` (forward
@@ -18,7 +19,7 @@ import { normalizeHost } from "../auth/forward-auth.js";
  * dashboard host; this is the second lock, so a missing or stale gateway file
  * does not reopen them.
  */
-const INTERNAL_PATH = /^\/(auth\/verify|maintenance)\/*$/;
+const INTERNAL_PATH = /^\/(auth\/verify|maintenance|auth\/basic\/[A-Za-z0-9_-]{1,64})\/*$/;
 
 export function isInternalRoute(path: string): boolean {
   return INTERNAL_PATH.test(path);

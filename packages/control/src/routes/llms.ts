@@ -760,9 +760,13 @@ Runway makes a strong one (28 random characters) and returns it **once**
 as \`generated_password\`; only a hash is kept, so store it right away.
 
 Takes effect immediately — Traefik reloads the route, no redeploy
-required. Passwords are hashed (bcrypt) before they hit disk. Requests
-to the app are limited to about 2 a second per visitor address, with
-bursts of 100 allowed; above that the gateway answers 429.
+required. Passwords are hashed (bcrypt) before they hit disk. Only WRONG
+passwords are counted: 5 from one address lock that address out (HTTP 429
+with Retry-After; 1 minute, doubling each time) and many wrong guesses from
+anywhere slow the checks for the whole app down, but never lock it. A
+correct login is never limited. After a login a browser gets a trusted-device
+cookie for 30 days (this app only, ended by a password change); curl and
+other clients without cookies just keep sending the same credentials.
 
 ### Disable
 
