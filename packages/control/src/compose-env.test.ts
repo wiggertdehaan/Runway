@@ -105,3 +105,18 @@ describe("docker-compose.yml control environment", () => {
     }
   });
 });
+
+describe("the gateway only believes X-Forwarded-For from proxies it is told about", () => {
+  const gateway = (yaml.load(readFileSync(join(here, "../../../docker-compose.yml"), "utf8")) as {
+    services: { gateway: { command: string[] } };
+  }).services.gateway.command;
+  it("websecure trusts RUNWAY_TRUSTED_PROXIES, default loopback only (nobody), so a visitor cannot pick their address", () => {
+    expect(gateway).toContain(
+      "--entrypoints.websecure.forwardedHeaders.trustedIPs=${RUNWAY_TRUSTED_PROXIES:-127.0.0.1/32}"
+    );
+  });
+  it("is never a wildcard by default", () => {
+    const flag = gateway.find((a) => a.includes("trustedIPs")) ?? "";
+    expect(flag).not.toMatch(/0\.0\.0\.0\/0|::\/0/);
+  });
+});

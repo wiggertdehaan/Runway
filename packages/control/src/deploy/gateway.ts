@@ -3,6 +3,7 @@ import { join } from "node:path";
 import yaml from "js-yaml";
 import bcrypt from "bcryptjs";
 import type { App } from "../db/apps.js";
+import { BASIC_AUTH_RATE, proxyDepthFromEnv } from "../util/basic-auth.js";
 
 const GATEWAY_CONFIG_DIR =
   process.env.GATEWAY_CONFIG_DIR || "/gateway-config";
@@ -67,6 +68,8 @@ export interface AppRouteConfig {
   port: number;
   basicAuth?: { htpasswd: string } | null;
   ssoEnabled?: boolean;
+  /** Proxies in front of Traefik; defaults to RUNWAY_PROXY_DEPTH. Only used with basic auth. */
+  proxyDepth?: number;
 }
 
 /**
@@ -113,9 +116,19 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
   middlewares[stripUserKey] = {
     headers: { customRequestHeaders: { "X-Forwarded-User": "" } },
   };
+  const rateLimitKey = `${routerKey}-ratelimit`;
   if (useBasicAuth) {
     middlewares[basicAuthKey] = {
       basicAuth: { users: [cfg.basicAuth!.htpasswd] },
+    };
+    // Brute-force limit per source address, BEFORE the password is checked
+    // (a limiter behind the check would only see the guesses that got through).
+    const depth = cfg.proxyDepth ?? proxyDepthFromEnv();
+    middlewares[rateLimitKey] = {
+      rateLimit: {
+        ...BASIC_AUTH_RATE,
+        ...(depth > 0 ? { sourceCriterion: { ipStrategy: { depth } } } : {}),
+      },
     };
   }
   if (useSso) {
@@ -130,7 +143,7 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
 
   const routerMiddlewares: string[] = [stripUserKey];
   if (useSso) routerMiddlewares.push(forwardAuthKey);
-  else if (useBasicAuth) routerMiddlewares.push(basicAuthKey);
+  else if (useBasicAuth) routerMiddlewares.push(rateLimitKey, basicAuthKey);
 
   const routers: Record<string, unknown> = {};
   const allDomains = [cfg.domain];

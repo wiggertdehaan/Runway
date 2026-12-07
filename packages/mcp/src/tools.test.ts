@@ -284,7 +284,7 @@ describe("no credential in any answer", () => {
     runway_start: {},
     runway_restart: {},
     runway_delete: { confirm: "Bot" },
-    runway_set_basic_auth: { enabled: true, username: "u", password: "pw-pw-pw-1" },
+    runway_set_basic_auth: { enabled: true, username: "u", password: "pw-pw-pw-1-long" },
     runway_get_sso: {},
     runway_set_sso: { enabled: true, allowed_emails: ["a@example.com"] },
     runway_list_deploys: {},
@@ -436,5 +436,31 @@ describe("lifecycle tools", () => {
     const { client } = await connect(legacyRegistry());
     const names = (await client.listTools()).tools.map((t) => t.name);
     expect(names.filter((n) => /purge|restore/.test(n))).toEqual([]);
+  });
+});
+
+describe("runway_set_basic_auth", () => {
+  it("without a password it asks the server to generate one and shows it once, with a warning", async () => {
+    const calls = stubServers({ "legacy.example.com": () => json({ app_id: "appxone", basic_auth: { enabled: true, username: "bob" }, generated_password: "GeneratedPassw0rdValue2345" }) });
+    const { call, text } = await connect(legacyRegistry());
+    const r = await call("runway_set_basic_auth", { enabled: true, username: "bob" });
+    expect(r.isError).toBeFalsy();
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ enabled: true, username: "bob" });
+    expect(text(r)).toContain("GeneratedPassw0rdValue2345");
+    expect(text(r)).toContain("Do not write it into the project");
+  });
+  it("a short password is refused before it is sent; a long one is sent", async () => {
+    const calls = stubServers({ "legacy.example.com": () => json({ app_id: "a", basic_auth: { enabled: true, username: "bob" } }) });
+    const { call } = await connect(legacyRegistry());
+    expect((await call("runway_set_basic_auth", { enabled: true, username: "bob", password: "short" })).isError).toBe(true);
+    expect(calls).toHaveLength(0);
+    expect((await call("runway_set_basic_auth", { enabled: true, username: "bob", password: "twelve-chars" })).isError).toBeFalsy();
+    expect(JSON.parse(String(calls[0]!.init.body)).password).toBe("twelve-chars");
+  });
+  it("enabling still needs a username, disabling needs nothing", async () => {
+    stubServers({ "legacy.example.com": () => json({ app_id: "a", basic_auth: { enabled: false, username: null } }) });
+    const { call } = await connect(legacyRegistry());
+    expect((await call("runway_set_basic_auth", { enabled: true })).isError).toBe(true);
+    expect((await call("runway_set_basic_auth", { enabled: false })).isError).toBeFalsy();
   });
 });

@@ -38,6 +38,12 @@ services:
       - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
       - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
       - "--entrypoints.websecure.address=:443"
+      # Which proxies in front of Traefik may tell it the visitor's address
+      # (X-Forwarded-For). Default: only loopback, i.e. nobody, so a visitor
+      # cannot choose their own address. Behind Cloudflare list its ranges
+      # here (comma separated) and set RUNWAY_PROXY_DEPTH=1 for control; the
+      # basic-auth rate limit then counts per visitor, not per proxy.
+      - "--entrypoints.websecure.forwardedHeaders.trustedIPs=${RUNWAY_TRUSTED_PROXIES:-127.0.0.1/32}"
       - "--certificatesresolvers.letsencrypt.acme.httpchallenge=true"
       - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
       - "--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?ACME_EMAIL must be set in .env}"
@@ -135,6 +141,10 @@ services:
       # emergency brake that switches the capability, PID and read-only rules
       # off for every app at their next (re)deploy. RUNWAY_PIDS_LIMIT: tasks
       # (threads included) per app container, default 512.
+      # Proxies between the internet and Traefik (Cloudflare = 1). Used by the
+      # basic-auth rate limit to find the visitor's address. 0 = the connection's
+      # own address (right when visitors reach Traefik directly).
+      - RUNWAY_PROXY_DEPTH=${RUNWAY_PROXY_DEPTH:-}
       - RUNWAY_HARDENING=${RUNWAY_HARDENING:-}
       - RUNWAY_PIDS_LIMIT=${RUNWAY_PIDS_LIMIT:-}
       # Rate limits per API key / MCP token (S21). Empty = built-in default.

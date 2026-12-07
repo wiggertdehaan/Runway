@@ -204,7 +204,7 @@ for actions (configure, deploy, rollback). All paths are under
 | DELETE | \`/app\`                      | \`{"confirm":"<exact app name>"}\` — moves the app to the trash: stopped, hidden, address and data kept 7 days, restorable by a person in the dashboard. No permanent delete via the API. Afterwards this key answers 410. |
 | PUT    | \`/app/scan-threshold\`         | \`{"threshold":"low|medium|high|critical|none"}\`                                       |
 | PUT    | \`/app/domain\`                 | \`{"custom_domain":"app.example.com"}\` or \`{"custom_domain":null}\`                    |
-| PUT    | \`/app/basic-auth\`             | \`{"enabled":true,"username":"…","password":"…"}\` or \`{"enabled":false}\`              |
+| PUT    | \`/app/basic-auth\`             | \`{"enabled":true,"username":"…","password":"…"}\` (12+ chars; leave \`password\` out and Runway generates one and returns it once as \`generated_password\`) or \`{"enabled":false}\` |
 | GET    | \`/app/sso\`                    | —                                                                                      |
 | PUT    | \`/app/sso\`                    | \`{"enabled":true,"allowed_emails":["a@b.com"]}\`                                       |
 | GET    | \`/app/scan\`                   | —                                                                                      |
@@ -755,9 +755,14 @@ curl -sS -X PUT ${base}/api/v1/app/basic-auth \\
   -d '{"enabled":true,"username":"alice","password":"correct horse battery staple"}'
 \`\`\`
 
+The password must be at least 12 characters. Leave \`password\` out and
+Runway makes a strong one (28 random characters) and returns it **once**
+as \`generated_password\`; only a hash is kept, so store it right away.
+
 Takes effect immediately — Traefik reloads the route, no redeploy
-required. Passwords are hashed (SHA1 \`{SHA}\` htpasswd format) before
-they hit disk.
+required. Passwords are hashed (bcrypt) before they hit disk. Requests
+to the app are limited to about 2 a second per visitor address, with
+bursts of 100 allowed; above that the gateway answers 429.
 
 ### Disable
 

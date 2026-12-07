@@ -76,6 +76,8 @@ Containers and networks:
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `RUNWAY_PROXY_DEPTH` | `0` | Proxies between the internet and Traefik (Cloudflare in front = `1`). The basic-auth rate limit takes the visitor from `X-Forwarded-For` that many addresses from the right. `0` means the connection's own address, right when visitors reach Traefik directly, and it cannot be forged. Set it together with `RUNWAY_TRUSTED_PROXIES`. |
+| `RUNWAY_TRUSTED_PROXIES` | `127.0.0.1/32` | Address ranges (comma separated) of proxies in front of Traefik whose `X-Forwarded-For` it may believe. The default trusts nobody. Behind Cloudflare list its published ranges and set `RUNWAY_PROXY_DEPTH=1`. Without both, everyone behind the proxy shares one rate limit bucket (safe, but a busy app can throttle itself). Applies to the `websecure` entrypoint of the gateway, after `docker compose up -d`. |
 | `RUNWAY_HARDENING` | `standard` | `standard`, `strict` or `relaxed`. `relaxed` is an emergency brake that switches the capability, PID and read-only rules off for every app at its next deploy or rebuild. |
 | `RUNWAY_PIDS_LIMIT` | `512` | Tasks (threads included) per app container. |
 | `RUNWAY_APP_NETWORK_MODE` | per-app networks | `shared` puts new deploys back on the shared `runway-apps` network. Emergency brake only. |
