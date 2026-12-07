@@ -224,6 +224,14 @@ Things that change behaviour for people when you upgrade from an older install:
   `domain_duplicates_detected` audit line instead of failing; rename one of the apps.
 - **Ownerless apps.** Apps whose owner no longer exists become admin-only
   (`app_owner_unlinked` in the audit log). Assign an owner on the app's **Config** tab.
+- **Basic auth** (0.52 and 0.53). Passwords set from now on need 12 characters; existing
+  ones keep working. In 0.53 the password check moves from Traefik to control: at the first
+  start control rewrites the route file of every app with basic auth (nobody needs to
+  redeploy), a signing secret for trusted-device cookies is made once
+  (`basic_auth_cookie_secret` in the settings), and lockouts are kept in memory. People who
+  are already signed in keep working (the browser sends its credentials again and gets a
+  cookie). If control is down, apps with basic auth are closed. Run `docker compose up -d` once so the
+  gateway picks up `RUNWAY_TRUSTED_PROXIES`.
 - **App descriptions** (0.49 and 0.50). The first start of 0.50 fills empty descriptions
   once, in the background, from the stored sources (`[description-backfill]` lines in
   the control log; it does not delay the start).

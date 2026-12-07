@@ -3,7 +3,8 @@ import { join } from "node:path";
 import yaml from "js-yaml";
 import bcrypt from "bcryptjs";
 import type { App } from "../db/apps.js";
-import { BASIC_AUTH_RATE, proxyDepthFromEnv } from "../util/basic-auth.js";
+import { BASIC_AUTH_FLOOD_GUARD, proxyDepthFromEnv } from "../util/basic-auth.js";
+import { TRUSTED_COOKIE_NAME } from "../auth/basic-gate.js";
 
 const GATEWAY_CONFIG_DIR =
   process.env.GATEWAY_CONFIG_DIR || "/gateway-config";
@@ -25,7 +26,7 @@ export function buildDashboardRouteDoc(domain: string): Record<string, unknown> 
         // address must not serve them. A higher priority than the router
         // above, and an allow-list that matches no source answers 403.
         "control-internal": {
-          rule: `Host(\`${domain}\`) && (Path(\`/auth/verify\`) || Path(\`/maintenance\`))`,
+          rule: `Host(\`${domain}\`) && (Path(\`/auth/verify\`) || Path(\`/maintenance\`) || PathPrefix(\`/auth/basic/\`))`,
           priority: 100000,
           entryPoints: ["websecure"],
           service: "control",
@@ -103,7 +104,7 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
   const useBasicAuth = !cfg.ssoEnabled && !!cfg.basicAuth?.htpasswd;
   const useSso = !!cfg.ssoEnabled;
 
-  const basicAuthKey = `${routerKey}-basicauth`;
+  const basicGateKey = `${routerKey}-basicgate`;
   const forwardAuthKey = `${routerKey}-forwardauth`;
 
   const stripUserKey = `${routerKey}-stripuser`;
@@ -118,15 +119,26 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
   };
   const rateLimitKey = `${routerKey}-ratelimit`;
   if (useBasicAuth) {
-    middlewares[basicAuthKey] = {
-      basicAuth: { users: [cfg.basicAuth!.htpasswd] },
+    // The password check is NOT done by Traefik: control checks it (forwardAuth)
+    // so that only wrong guesses are counted, with lockouts per source address,
+    // a slowdown per app and a trusted-device cookie (auth/basic-gate.ts). The
+    // hash therefore never appears in a route file. On a 2xx Traefik hands the
+    // cookie control sets on to the visitor (addAuthCookiesToResponse).
+    middlewares[basicGateKey] = {
+      forwardAuth: {
+        address: `http://control:3000/auth/basic/${cfg.appId}`,
+        trustForwardHeader: true,
+        addAuthCookiesToResponse: [TRUSTED_COOKIE_NAME],
+      },
     };
-    // Brute-force limit per source address, BEFORE the password is checked
-    // (a limiter behind the check would only see the guesses that got through).
+    // Only a flood guard, far above what a person or an app does: every request
+    // now costs a call to control, and Traefik can refuse a flood more cheaply.
+    // Not the brute-force protection (that is the gate), and it never limits
+    // normal use. The source address is the same one the gate uses.
     const depth = cfg.proxyDepth ?? proxyDepthFromEnv();
     middlewares[rateLimitKey] = {
       rateLimit: {
-        ...BASIC_AUTH_RATE,
+        ...BASIC_AUTH_FLOOD_GUARD,
         ...(depth > 0 ? { sourceCriterion: { ipStrategy: { depth } } } : {}),
       },
     };
@@ -143,7 +155,7 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
 
   const routerMiddlewares: string[] = [stripUserKey];
   if (useSso) routerMiddlewares.push(forwardAuthKey);
-  else if (useBasicAuth) routerMiddlewares.push(rateLimitKey, basicAuthKey);
+  else if (useBasicAuth) routerMiddlewares.push(rateLimitKey, basicGateKey);
 
   const routers: Record<string, unknown> = {};
   const allDomains = [cfg.domain];

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   BASIC_AUTH_MIN_PASSWORD,
-  BASIC_AUTH_RATE,
+  BASIC_AUTH_FLOOD_GUARD,
   checkBasicAuthPassword,
   generatePassword,
   proxyDepthFromEnv,
@@ -53,9 +53,9 @@ describe("proxyDepthFromEnv", () => {
   });
 });
 
-describe("the limit", () => {
-  it("lets a page with dozens of assets through and caps a sustained stream", () => {
-    expect(BASIC_AUTH_RATE.burst).toBeGreaterThanOrEqual(100);
-    expect(BASIC_AUTH_RATE.average / 1).toBeLessThanOrEqual(2);
+describe("the flood guard", () => {
+  it("is far above what a person or an app does, and a page with many assets is a burst below it", () => {
+    expect(BASIC_AUTH_FLOOD_GUARD.average).toBeGreaterThanOrEqual(50);
+    expect(BASIC_AUTH_FLOOD_GUARD.burst).toBeGreaterThanOrEqual(200);
   });
 });

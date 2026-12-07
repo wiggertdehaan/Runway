@@ -786,7 +786,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
 
   tool(
     "runway_set_basic_auth",
-    "Put HTTP basic auth in front of the Runway app at the gateway, or remove it. Useful for quickly password-protecting an internal tool without writing login code in the app. Only one username is supported per app. Takes effect immediately, no redeploy required. Visitors are limited to about 2 requests a second per address to stop password guessing.",
+    "Put HTTP basic auth in front of the Runway app at the gateway, or remove it. Useful for quickly password-protecting an internal tool without writing login code in the app. Only one username is supported per app. Takes effect immediately, no redeploy required. Wrong passwords are counted per address (5 lock that address out for a while, doubling) and slow the app down under a wider attack; correct logins are never limited, and a browser that logged in is trusted for 30 days.",
     {
       enabled: z
         .boolean()

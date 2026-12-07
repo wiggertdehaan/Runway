@@ -111,7 +111,12 @@ describe("the rest of the dashboard host is untouched", () => {
 });
 
 describe("pure helpers", () => {
-  it("isInternalRoute matches exactly the two paths", () => {
+  it("isInternalRoute matches exactly the internal paths", () => {
+    expect(isInternalRoute("/auth/basic/abc123")).toBe(true);
+    expect(isInternalRoute("/auth/basic/abc123/")).toBe(true);
+    expect(isInternalRoute("/auth/basic/")).toBe(false);
+    expect(isInternalRoute("/auth/basic")).toBe(false);
+    expect(isInternalRoute("/auth/basic/a/b")).toBe(false);
     expect(isInternalRoute("/auth/verify")).toBe(true);
     expect(isInternalRoute("/auth/verify/")).toBe(true);
     expect(isInternalRoute("/maintenance")).toBe(true);

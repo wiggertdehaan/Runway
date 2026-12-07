@@ -168,12 +168,27 @@ more than one user, use SSO.
   the API or `runway_set_basic_auth`, leave the password out and Runway generates one
   of 28 random characters and returns it once (`generated_password`); only a hash is
   kept. In the dashboard, leave the field blank to keep the current password.
-- **Guessing is throttled.** Traefik limits requests per visitor address to about 2
-  a second on sustained use, with a burst of 100, so a page with dozens of scripts and
-  images loads normally. Above that the gateway answers HTTP 429. Every request
-  counts, not only wrong passwords. Behind a proxy such as Cloudflare set
-  `RUNWAY_TRUSTED_PROXIES` and `RUNWAY_PROXY_DEPTH` (see
-  [Configuration](configuration.md)), or all visitors share one limit. Apps protected by SSO are not affected.
+- **Guessing is throttled, using is not.** Runway (not Traefik) checks the password
+  and counts only the wrong ones, so a normal visitor never meets a limit:
+  - **Per address:** 5 wrong passwords from one address (an IPv6 /64 counts as one)
+    lock that address out for a minute; each further lockout doubles, up to an hour,
+    and starts over after a quiet day. While locked the answer is HTTP 429 with
+    `Retry-After`, also for the right password.
+  - **Per app:** many wrong guesses from many addresses at once slow the password
+    check down for the whole app (a few seconds at most). It is a delay, never a lock,
+    so the owner can still log in; nobody can shut the app down by guessing.
+  - **Trusted device:** after a login a browser gets a signed, `HttpOnly`, `Secure`
+    cookie for 30 days, for this app only. With it nothing is counted or delayed.
+    Changing the password ends every trusted device. curl and API clients need no
+    cookie: they send the same credentials every time, and a credential that checked
+    out is remembered for a minute so it costs no hashing per request.
+  - Lockouts and the slowdown are kept in memory: restarting control clears them.
+  - A coarse flood guard stays in Traefik (100 requests a second per address, bursts of
+    500), because every request now asks control. Normal use does not come near it.
+  - Behind a proxy such as Cloudflare set `RUNWAY_TRUSTED_PROXIES` and
+    `RUNWAY_PROXY_DEPTH` (see [Configuration](configuration.md)), or every visitor
+    behind the proxy counts as one address. Apps protected by SSO are not affected.
+  - If control is down, an app with basic auth is closed (it fails closed), as SSO apps are.
 
 ## Single Sign-On
 
