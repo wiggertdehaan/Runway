@@ -32,6 +32,7 @@ import {
 } from "../db/user-tokens.js";
 import { scopeCovers } from "../util/token-scopes.js";
 import { cleanDescription } from "../util/description.js";
+import { checkBasicAuthPassword, generatePassword } from "../util/basic-auth.js";
 import { failureStatus, restartApp, startApp, stopApp, trashApp, type LifecycleResult } from "../deploy/lifecycle.js";
 import { forgetKey } from "../util/key-reveal.js";
 import { mayRebuild, mayRescan, rebuildBlockedReason, rescanBlockedReason } from "../ui/app-page.js";
@@ -732,6 +733,7 @@ apiRoutes.put("/app/basic-auth", async (c) => {
   const enabled = !!body.enabled;
 
   let patch: Parameters<typeof updateApp>[1];
+  let generatedPassword: string | null = null;
 
   if (!enabled) {
     patch = {
@@ -742,7 +744,13 @@ apiRoutes.put("/app/basic-auth", async (c) => {
   } else {
     const username =
       typeof body.username === "string" ? body.username.trim() : "";
-    const password = typeof body.password === "string" ? body.password : "";
+    // No password sent = Runway makes a strong one and returns it once.
+    const supplied = typeof body.password === "string" ? body.password : "";
+    if (body.password !== undefined && body.password !== null && typeof body.password !== "string") {
+      return c.json({ error: "password must be text" }, 400);
+    }
+    const generated = supplied === "";
+    const password = generated ? generatePassword() : supplied;
 
     if (!username || !/^[A-Za-z0-9._\-@]+$/.test(username)) {
       return c.json(
@@ -750,12 +758,10 @@ apiRoutes.put("/app/basic-auth", async (c) => {
         400
       );
     }
-    if (password.length < 6) {
-      return c.json(
-        { error: "password must be at least 6 characters" },
-        400
-      );
-    }
+    // Only a password somebody chose is checked; a generated one is long enough by construction.
+    const tooWeak = generated ? null : checkBasicAuthPassword(password);
+    if (tooWeak) return c.json({ error: tooWeak }, 400);
+    generatedPassword = generated ? password : null;
 
     patch = {
       basic_auth_enabled: 1,
@@ -779,12 +785,18 @@ apiRoutes.put("/app/basic-auth", async (c) => {
     });
   }
 
+  // A generated password is in this one response and nowhere else: the server
+  // keeps only the hash. Not cacheable, not logged (the audit names fields, never values).
+  if (generatedPassword) c.header("Cache-Control", "no-store");
   return c.json({
     app_id: updated.id,
     basic_auth: {
       enabled: !!updated.basic_auth_enabled,
       username: updated.basic_auth_username,
     },
+    ...(generatedPassword
+      ? { generated_password: generatedPassword, note: "Shown once. Store it now: only a hash is kept." }
+      : {}),
   });
 });
 

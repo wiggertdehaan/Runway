@@ -236,6 +236,7 @@ import { identityErrorFromQuery, renderInstanceCard, renderMark } from "../ui/in
 import { requestHost } from "../middleware/internal-routes.js";
 import { csrfField, injectCsrfFields } from "../middleware/csrf.js";
 import { cleanDescription } from "../util/description.js";
+import { checkBasicAuthPassword } from "../util/basic-auth.js";
 import {
   confirmationName,
   failureStatus,
@@ -2129,8 +2130,16 @@ webRoutes.get("/apps/:id", async (c) => {
             <div class="card">
               <h2>Basic auth</h2>
               <p class="hint" style="margin:0.5rem 0 1rem">
-                Put HTTP basic auth in front of this app at the gateway.
+                Put HTTP basic auth in front of this app at the gateway. The password needs at least 12 characters.
+                Visitors are limited to about 2 requests a second per address (bursts of 100 are fine) to stop password guessing.
               </p>
+              ${
+                c.req.query("error") === "basic_auth_password"
+                  ? '<div class="error">That password is too short. Use at least 12 characters (and at most 72 bytes).</div>'
+                  : c.req.query("error") === "basic_auth_username"
+                    ? '<div class="error">The username may only contain letters, digits and . _ - @</div>'
+                    : ""
+              }
               <form method="POST" action="/apps/${encodeURIComponent(app.id)}/basic-auth">
                 <label style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.75rem">
                   <input type="checkbox" name="enabled" value="1"${app.basic_auth_enabled ? " checked" : ""} onchange="featureToggle(this)" />
@@ -2139,7 +2148,7 @@ webRoutes.get("/apps/:id", async (c) => {
                 <div class="feature-body${app.basic_auth_enabled ? "" : " disabled"}">
                   <div class="flex" style="margin-bottom:0.5rem">
                     <input type="text" name="username" value="${escapeHtml(app.basic_auth_username ?? "")}" placeholder="username" autocomplete="off" style="flex:1" />
-                    <input type="password" name="password" placeholder="${app.basic_auth_enabled ? "leave blank to keep" : "password"}" autocomplete="new-password" style="flex:1" />
+                    <input type="password" name="password" placeholder="${app.basic_auth_enabled ? "leave blank to keep" : "password (12+ characters)"}" autocomplete="new-password" style="flex:1" />
                   </div>
                 </div>
                 <button type="submit" style="margin-top:0.5rem">Save</button>
@@ -2401,7 +2410,8 @@ webRoutes.post("/apps/:id/basic-auth", async (c) => {
     // (lets users rename or leave untouched without re-entering it).
     const keepExisting =
       password.length === 0 && app.basic_auth_enabled && app.basic_auth_htpasswd;
-    if (!keepExisting && password.length < 6) {
+    // Only a password being set or changed is held to the rule; a kept hash is not.
+    if (!keepExisting && checkBasicAuthPassword(password) !== null) {
       return c.redirect(
         `/apps/${encodeURIComponent(app.id)}?error=basic_auth_password#basic-auth`
       );

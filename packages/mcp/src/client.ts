@@ -47,6 +47,9 @@ export const CLIENT_ID = "runway-mcp";
 export interface BasicAuthResponse {
   app_id: string;
   basic_auth: { enabled: boolean; username: string | null };
+  /** Present once, when Runway generated the password. */
+  generated_password?: string;
+  note?: string;
 }
 
 /** Default time a call may take. Uploads, downloads and scans get their own, longer ones. */

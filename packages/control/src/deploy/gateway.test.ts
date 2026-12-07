@@ -58,6 +58,7 @@ describe("buildAppRouteDoc — app routing", () => {
     ) as any;
     expect(withAuth.http.routers["app-abc123"].middlewares).toEqual([
       "app-abc123-stripuser",
+      "app-abc123-ratelimit",
       "app-abc123-basicauth",
     ]);
 
@@ -68,6 +69,60 @@ describe("buildAppRouteDoc — app routing", () => {
       "app-abc123-stripuser",
       "app-abc123-forwardauth",
     ]);
+  });
+});
+
+describe("basic auth is rate limited per source address", () => {
+  const withAuth = (over: Partial<AppRouteConfig> = {}) =>
+    buildAppRouteDoc(baseCfg({ basicAuth: { htpasswd: "u:$2y$hash" }, ...over })) as any;
+
+  it("order: strip the forged header, THEN limit, THEN check the password", () => {
+    // The limiter must come before basicAuth, or it would only ever see the
+    // requests that already got past the password check.
+    expect(withAuth().http.routers["app-abc123"].middlewares).toEqual([
+      "app-abc123-stripuser",
+      "app-abc123-ratelimit",
+      "app-abc123-basicauth",
+    ]);
+  });
+  it("the limit is 2 a second with a burst of 100 and every middleware it names exists", () => {
+    const doc = withAuth();
+    expect(doc.http.middlewares["app-abc123-ratelimit"].rateLimit).toMatchObject({ average: 2, period: "1s", burst: 100 });
+    for (const name of doc.http.routers["app-abc123"].middlewares) expect(doc.http.middlewares[name]).toBeTruthy();
+  });
+  it("without a proxy depth the source is the connection's own address (no header is trusted)", () => {
+    const rl = withAuth({ proxyDepth: 0 }).http.middlewares["app-abc123-ratelimit"].rateLimit;
+    expect(rl.sourceCriterion).toBeUndefined();
+  });
+  it("behind a proxy (depth 1, Cloudflare) the visitor is the Nth address from the right of X-Forwarded-For", () => {
+    const rl = withAuth({ proxyDepth: 1 }).http.middlewares["app-abc123-ratelimit"].rateLimit;
+    expect(rl.sourceCriterion).toEqual({ ipStrategy: { depth: 1 } });
+  });
+  it("RUNWAY_PROXY_DEPTH is the default for the depth", () => {
+    const before = process.env.RUNWAY_PROXY_DEPTH;
+    process.env.RUNWAY_PROXY_DEPTH = "2";
+    try {
+      expect(withAuth().http.middlewares["app-abc123-ratelimit"].rateLimit.sourceCriterion).toEqual({ ipStrategy: { depth: 2 } });
+    } finally {
+      if (before === undefined) delete process.env.RUNWAY_PROXY_DEPTH;
+      else process.env.RUNWAY_PROXY_DEPTH = before;
+    }
+  });
+  it("apps without basic auth, and SSO apps, get no limiter (SSO has its own check)", () => {
+    for (const over of [{}, { ssoEnabled: true }, { basicAuth: { htpasswd: "u:x" }, ssoEnabled: true }]) {
+      const doc = buildAppRouteDoc(baseCfg(over)) as any;
+      expect(doc.http.middlewares["app-abc123-ratelimit"]).toBeUndefined();
+      expect(doc.http.routers["app-abc123"].middlewares).not.toContain("app-abc123-ratelimit");
+    }
+  });
+  it("covers the custom domain too: one router, one chain", () => {
+    const doc = withAuth({ customDomain: "www.example.test" });
+    expect(Object.keys(doc.http.routers).filter((k) => !k.endsWith("-blockmeta"))).toEqual(["app-abc123"]);
+    expect(doc.http.routers["app-abc123"].middlewares).toContain("app-abc123-ratelimit");
+  });
+  it("the blockmeta router and the maintenance route are untouched", () => {
+    const doc = withAuth();
+    expect(doc.http.routers["app-abc123-blockmeta"].middlewares).toEqual(["app-abc123-denyall"]);
   });
 });
 

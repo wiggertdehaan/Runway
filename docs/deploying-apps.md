@@ -163,6 +163,18 @@ dashboard or one MCP call. Credentials are hashed before they reach disk and the
 route is rewritten on the fly, with no redeploy. It suits an internal tool. For
 more than one user, use SSO.
 
+- **Password.** At least 12 characters (and at most 72 bytes, what bcrypt reads),
+  checked whenever you set or change it; a password set earlier keeps working. Via
+  the API or `runway_set_basic_auth`, leave the password out and Runway generates one
+  of 28 random characters and returns it once (`generated_password`); only a hash is
+  kept. In the dashboard, leave the field blank to keep the current password.
+- **Guessing is throttled.** Traefik limits requests per visitor address to about 2
+  a second on sustained use, with a burst of 100, so a page with dozens of scripts and
+  images loads normally. Above that the gateway answers HTTP 429. Every request
+  counts, not only wrong passwords. Behind a proxy such as Cloudflare set
+  `RUNWAY_TRUSTED_PROXIES` and `RUNWAY_PROXY_DEPTH` (see
+  [Configuration](configuration.md)), or all visitors share one limit. Apps protected by SSO are not affected.
+
 ## Single Sign-On
 
 An admin adds Google or Microsoft OAuth2 client credentials under **Settings**.

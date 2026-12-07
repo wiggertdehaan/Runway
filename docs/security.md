@@ -25,7 +25,7 @@ distinguishes:
 - **An admin** can do everything. Treat an admin account as root on the platform.
 - **An app owner** (a member) manages their own apps only. They cannot see other
   people's apps, environment variables, scans or events.
-- **A visitor to an app** is anonymous or, with SSO or basic auth on, checked at the
+- **A visitor to an app** is anonymous or, with SSO or basic auth on (basic auth is rate limited per address and needs a password of 12 or more characters), checked at the
   gateway before the request reaches the app.
 - **App code** is untrusted: it runs in a container with reduced rights on a
   network of its own.

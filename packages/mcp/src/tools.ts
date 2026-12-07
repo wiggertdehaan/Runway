@@ -786,7 +786,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
 
   tool(
     "runway_set_basic_auth",
-    "Put HTTP basic auth in front of the Runway app at the gateway, or remove it. Useful for quickly password-protecting an internal tool without writing login code in the app. Only one username is supported per app. Takes effect immediately, no redeploy required.",
+    "Put HTTP basic auth in front of the Runway app at the gateway, or remove it. Useful for quickly password-protecting an internal tool without writing login code in the app. Only one username is supported per app. Takes effect immediately, no redeploy required. Visitors are limited to about 2 requests a second per address to stop password guessing.",
     {
       enabled: z
         .boolean()
@@ -798,31 +798,34 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
       password: z
         .string()
         .optional()
-        .describe("Password, min 6 chars (required when enabled=true)"),
+        .describe(
+          "Password, at least 12 characters. Leave it out and Runway generates a strong one (28 random characters) and returns it once."
+        ),
     },
     async (client, { enabled, username, password }) => {
-      if (enabled && (!username || !password)) {
+      if (enabled && !username) {
         return {
-          content: [
-            {
-              type: "text",
-              text: "username and password are required when enabling basic auth.",
-            },
-          ],
+          content: [{ type: "text", text: "username is required when enabling basic auth." }],
           isError: true,
         };
       }
-      const result = await client.setBasicAuth(enabled, username, password);
-      return {
-        content: [
-          {
-            type: "text",
-            text: enabled
-              ? `Basic auth enabled for user '${result.basic_auth.username}'.`
-              : "Basic auth disabled.",
-          },
-        ],
-      };
+      if (enabled && password !== undefined && password.length > 0 && password.length < 12) {
+        return {
+          content: [{ type: "text", text: "password must be at least 12 characters (or leave it out to have Runway generate one)." }],
+          isError: true,
+        };
+      }
+      const result = await client.setBasicAuth(enabled, username, password || undefined);
+      const lines = [
+        enabled ? `Basic auth enabled for user '${result.basic_auth.username}'.` : "Basic auth disabled.",
+      ];
+      if (result.generated_password) {
+        lines.push(
+          `Generated password (shown only now, Runway keeps just a hash): ${result.generated_password}`,
+          "Give it to the user to store in a password manager. Do not write it into the project, a file or a commit."
+        );
+      }
+      return { content: [{ type: "text", text: lines.join("\n") }] };
     }
   );
 
