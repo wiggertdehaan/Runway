@@ -96,7 +96,7 @@ import { safeReturnTo } from "../auth/oauth-access.js";
 import { parseAccessEntry } from "../auth/oauth-access.js";
 import { canUnlink, LINK_ERRORS } from "../auth/oauth-link.js";
 import { addAccess, listAccess, removeAccess } from "../db/oauth-access.js";
-import { createSession, deleteAllUserSessions, deleteSession, getSessionUser } from "../db/sessions.js";
+import { createSession, deleteAllUserSessions, deleteSession, getSessionContext } from "../db/sessions.js";
 import {
   createPreauthSession,
   deletePreauthSession,
@@ -166,9 +166,24 @@ import {
   requireAdmin,
   requireAppAccess,
   requireSession,
+  twoFaSetupTarget,
   type WebEnv,
 } from "../middleware/session.js";
+import { getPolicy } from "../db/twofa-policy.js";
 import {
+  REQUIRE_MODES,
+  adminMaySave,
+  hasTotp,
+  methodOf,
+  parseMode,
+  ruleApplies,
+  sessionCompliant,
+  tokenCompliant,
+  type Policy,
+} from "../auth/twofa-policy.js";
+import {
+  LOGIN_RETURN_COOKIE,
+  PREAUTH_COOKIE,
   clearSessionCookie,
   expireLegacySessionCookie,
   readSessionToken,
@@ -287,10 +302,8 @@ function isSecureRequest(c: Context): boolean {
   return new URL(c.req.url).protocol === "https:";
 }
 
-const PREAUTH_COOKIE = "runway_preauth";
-// Where to go after a successful sign-in (the SSO handshake sends people to
-// /login first). A short host-only cookie, relative paths only.
-const LOGIN_RETURN_COOKIE = "runway_login_return";
+// PREAUTH_COOKIE and LOGIN_RETURN_COOKIE live in middleware/cookies.ts: the
+// Google/Microsoft callback sets them too when a TOTP step follows SSO.
 
 function takeLoginReturn(c: Context): string {
   const raw = getCookie(c, LOGIN_RETURN_COOKIE);
@@ -2626,11 +2639,14 @@ webRoutes.get("/users", (c) => {
   const allApps = listApps();
   const ctx = { currentUserId: current.id, adminCount };
   const locked = lockedUsers();
+  const usersPolicy = getPolicy();
   const people: PersonRow[] = users.map((u) => ({
     id: u.id,
     username: u.username,
     role: u.role === "admin" ? "admin" : "member",
     totpEnabled: isTotpEnabled(u),
+    twoFaMethod: methodOf(usersPolicy, u),
+    twoFaRequired: ruleApplies(usersPolicy, u),
     email: u.email,
     ssoProvider: u.oauth_sub ? u.oauth_provider : null,
     twoFaLockedUntil: locked.get(u.id) ?? null,
@@ -2964,6 +2980,7 @@ webRoutes.get("/settings", (c) => {
   const minScanThreshold = getSetting("min_scan_threshold") ?? "none";
   const maxUploadMb = getMaxUploadMb();
   const keepImageVersions = getKeepImageVersions();
+  const policy = getPolicy();
   const googleClientId = getSetting("oauth_google_client_id") ?? "";
   const microsoftClientId = getSetting("oauth_microsoft_client_id") ?? "";
   const saved = c.req.query("saved");
@@ -2997,6 +3014,7 @@ webRoutes.get("/settings", (c) => {
           <a href="#scan-floor">Scan floor</a>
           <a href="#upload-limit">Upload limit</a>
           <a href="#image-retention">Image retention</a>
+          <a href="#require-2fa">Two-factor</a>
           <a href="#sso">Single Sign-On</a>
         </nav>
         <div>
@@ -3086,6 +3104,26 @@ webRoutes.get("/settings", (c) => {
             <form method="POST" action="/settings/prune-build-cache" style="margin-top:0.75rem">
               <button type="submit" class="ghost" style="width:auto" onclick="return confirm(\'Prune the build cache? The next builds will be slower while it refills.\')">Prune build cache now</button>
               <span class="hint" style="margin-left:0.75rem">Runs <code>buildctl prune --keep-duration 168h</code>.</span>
+            </form>
+          </div>
+
+          <div class="card" id="require-2fa">
+            <h2>Require two-factor authentication</h2>
+            <p class="hint" style="margin:0.5rem 0 1rem">
+              Choose who must use a second factor. Someone who does not comply can only set 2FA up or sign out, on
+              their next request, with no grace period; their access tokens stop working until they do.
+              A password sign-in always needs an authenticator code once the rule covers the person.
+            </p>
+            ${error === "require_2fa_self" ? '<div class="error">Not saved: your own session would not comply, so you would lock yourself out. Turn on 2FA on your Account page first (or, when SSO counts, sign in with Google or Microsoft).</div>' : ""}
+            <form method="POST" action="/settings/require-2fa">
+              <div style="display:flex;flex-direction:column;gap:0.5rem">
+                <label><input type="radio" name="mode" value="off" ${policy.mode === "off" ? "checked" : ""} /> Off</label>
+                <label><input type="radio" name="mode" value="admins" ${policy.mode === "admins" ? "checked" : ""} /> Administrators only</label>
+                <label><input type="radio" name="mode" value="all" ${policy.mode === "all" ? "checked" : ""} /> Everyone</label>
+                <label style="margin-top:0.5rem"><input type="checkbox" name="sso_counts" value="1" ${policy.ssoCounts ? "checked" : ""} /> Signing in with Google or Microsoft counts as the second factor</label>
+              </div>
+              <p class="hint" style="margin:0.5rem 0">With that box off, people with an authenticator are also asked for a code after an SSO sign-in, and people without one must set it up.</p>
+              <button type="submit">Save</button>
             </form>
           </div>
 
@@ -3209,6 +3247,31 @@ webRoutes.post("/settings/instance-identity", async (c) => {
     });
   }
   return c.redirect("/settings?saved=1#identity");
+});
+
+/**
+ * The 2FA rule. Saving is refused when the admin's own session would not
+ * comply under the new rule (lockout guard); every change is audited.
+ */
+webRoutes.post("/settings/require-2fa", async (c) => {
+  const current = c.get("user");
+  const body = await c.req.parseBody();
+  const rawMode = String(body["mode"] ?? "");
+  if (!(REQUIRE_MODES as string[]).includes(rawMode)) return c.redirect("/settings#require-2fa");
+  const next: Policy = { mode: parseMode(rawMode), ssoCounts: body["sso_counts"] === "1" };
+  if (!adminMaySave(next, current, { viaSso: c.get("viaSso") })) {
+    return c.redirect("/settings?error=require_2fa_self#require-2fa");
+  }
+  const before = getPolicy();
+  if (before.mode === next.mode && before.ssoCounts === next.ssoCounts) {
+    return c.redirect("/settings?saved=1#require-2fa");
+  }
+  setSetting("require_2fa", next.mode);
+  setSetting("sso_counts_as_2fa", next.ssoCounts ? "1" : "0");
+  logAudit(current.id, current.username, "require_2fa_changed", {
+    detail: `require_2fa=${before.mode}->${next.mode} sso_counts_as_2fa=${before.ssoCounts ? "on" : "off"}->${next.ssoCounts ? "on" : "off"}`,
+  });
+  return c.redirect("/settings?saved=1#require-2fa");
 });
 
 webRoutes.post("/settings/scan-floor", async (c) => {
@@ -3516,8 +3579,12 @@ webRoutes.post("/apps/:id/auto-rebuild", async (c) => {
 // cannot set; the session cookie is SameSite=Lax as a second layer.
 async function adminApi(c: any, next: any) {
   const token = readSessionToken(c);
-  const user = token ? getSessionUser(token) : undefined;
-  if (!user) return c.json({ error: "Not signed in" }, 401);
+  const ctx = token ? getSessionContext(token) : undefined;
+  const user = ctx?.user;
+  if (!user || !ctx) return c.json({ error: "Not signed in" }, 401);
+  if (!sessionCompliant(getPolicy(), user, { viaSso: ctx.viaSso })) {
+    return c.json({ error: "Two-factor authentication is required. Set it up on the Account page." }, 403);
+  }
   if (!isAdmin(user)) return c.json({ error: "Admin only" }, 403);
   if (c.req.method !== "GET" && c.req.header("x-requested-with") !== "runway") {
     return c.json({ error: "Missing X-Requested-With: runway header" }, 400);
@@ -4353,7 +4420,9 @@ webRoutes.get("/account", (c) => {
       ${
         error === "locked"
           ? `<div class="error">Too many failed attempts. Try again in ${waitText(lockRemainingSeconds(user.id) || 60)}.</div>`
-          : error
+          : error === "2fa_required"
+            ? '<div class="error">An administrator requires two-factor authentication, so it cannot be turned off.</div>'
+            : error
             ? '<div class="error">That code did not work. Try again.</div>'
             : ""
       }
@@ -4591,6 +4660,43 @@ webRoutes.get("/account/2fa/verify", async (c) => {
   );
 });
 
+/**
+ * Where a session that does not meet the 2FA rule lands (see requireSession).
+ * Explains why and starts the usual enable flow.
+ */
+webRoutes.get("/account/2fa/required", (c) => {
+  const user = c.get("user");
+  const policy = getPolicy();
+  if (sessionCompliant(policy, user, { viaSso: c.get("viaSso") })) return c.redirect("/account");
+  const target = twoFaSetupTarget(user);
+  if (target !== "/account/2fa/required") return c.redirect(target);
+  return c.html(
+    layout(
+      "Two-factor authentication required",
+      `
+      <h1>Set up two-factor authentication</h1>
+      <div class="card">
+        <p class="meta" style="margin-top:0.5rem">
+          An administrator requires two-factor authentication ${policy.mode === "admins" ? "for administrators" : "for everyone"} on this Runway server.
+          Until you set it up you can only do that or sign out. Any authenticator app works
+          (1Password, Google Authenticator, Authy, …).
+          ${policy.ssoCounts ? "Signing in with Google or Microsoft also counts." : ""}
+        </p>
+        <div class="flex" style="margin-top:0.75rem;gap:0.5rem">
+          <form method="POST" action="/account/2fa/start" style="margin:0">
+            <button type="submit">Set up 2FA</button>
+          </form>
+          <form method="POST" action="/logout" style="margin:0">
+            <button type="submit" class="ghost">Sign out</button>
+          </form>
+        </div>
+      </div>
+    `,
+      { username: user.username, userId: user.id, csrf: csrfField(c), isAdmin: isAdmin(user) }
+    )
+  );
+});
+
 webRoutes.post("/account/2fa/verify", async (c) => {
   const user = c.get("user");
   if (isTotpEnabled(user)) return c.redirect("/account");
@@ -4602,10 +4708,14 @@ webRoutes.post("/account/2fa/verify", async (c) => {
     return c.redirect("/account/2fa/verify?error=1");
   }
 
+  // Was this enrolment forced? Judged before the change: the rule covers the
+  // person and nothing else satisfied it.
+  const forced = !sessionCompliant(getPolicy(), user, { viaSso: c.get("viaSso") });
   commitTotp(user.id);
   const codes = generateBackupCodes(10);
   await storeBackupCodes(user.id, codes);
   logAudit(user.id, user.username, "2fa_enabled");
+  if (forced) logAudit(user.id, user.username, "2fa_enrolled_forced", { detail: `require_2fa=${getPolicy().mode}` });
 
   return c.html(
     layout(
@@ -4642,6 +4752,11 @@ webRoutes.post("/account/2fa/disable", async (c) => {
   const user = c.get("user");
   if (!isTotpEnabled(user)) return c.redirect("/account");
 
+  // While the rule covers this person, turning TOTP off is only possible when
+  // something else (a linked identity, when SSO counts) still satisfies it.
+  if (!tokenCompliant(getPolicy(), { ...user, totp_enabled: 0, totp_secret: null })) {
+    return c.redirect("/account?error=2fa_required");
+  }
   const body = await c.req.parseBody();
   const code = (body["code"] as string | undefined) ?? "";
   const checked = await verifySecondFactor(user, code, {

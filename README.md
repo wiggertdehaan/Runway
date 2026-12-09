@@ -213,7 +213,7 @@ What Runway does:
 - **Actively exploited vulnerabilities** (CISA KEV) start a countdown, then a last rebuild,
   then a quarantine behind a maintenance page.
 - **People.** Passwords hashed with scrypt, host-only session cookies, CSRF protection,
-  optional 2FA with a per-user lockout, OAuth sign-in only for an allowlist, and owners who
+  2FA with a per-user lockout that an admin can make mandatory, OAuth sign-in only for an allowlist, and owners who
   see only their own apps.
 - **Tokens** are stored as hashes, scoped, expiring and revocable, rate limited per token
   and every change they make is in the audit log (field names, never values).

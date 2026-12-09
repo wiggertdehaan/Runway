@@ -7,6 +7,7 @@ import { getUserTokenByToken, touchUserToken } from "../db/user-tokens.js";
 import { tokenKindOf } from "../util/token-hash.js";
 import { logDeniedAudit } from "../db/audit.js";
 import { getClientIp } from "../middleware/rate-limit.js";
+import { TWOFA_TOKEN_MESSAGE, tokenRefusedFor2fa } from "../middleware/twofa-token.js";
 import {
   enforceTokenLimit,
   guessBlocked,
@@ -136,6 +137,10 @@ mcpRoutes.all("/mcp", async (c) => {
       mcpDenied(c, "unknown_token");
       return c.json({ error: "Invalid or expired token" }, 401);
     }
+    if (tokenRefusedFor2fa(owner.id)) {
+      mcpDenied(c, "2fa_required");
+      return c.json({ error: TWOFA_TOKEN_MESSAGE }, 403);
+    }
     limitActor = `user-token:${userToken.id}`;
     // S21: everything this route serves is a read of skill text.
     const limited = enforceTokenLimit(c, limitActor, "read", "mcp");
@@ -147,6 +152,10 @@ mcpRoutes.all("/mcp", async (c) => {
       recordWrongKey(c);
       mcpDenied(c, "unknown_token");
       return c.json({ error: "Invalid or expired developer token" }, 401);
+    }
+    if (tokenRefusedFor2fa(tokenRow.user_id)) {
+      mcpDenied(c, "2fa_required");
+      return c.json({ error: TWOFA_TOKEN_MESSAGE }, 403);
     }
     // The actor is the token's id (not the token), so it is safe to audit and to count by.
     limitActor = `mcp-token:${tokenRow.id}`;

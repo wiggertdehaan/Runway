@@ -242,7 +242,7 @@ How it works, and what to know:
 ## Users, roles and ownership
 
 There are two roles. The first account, created in the setup wizard, is an admin.
-Admins manage people on the **Users** page: who has which apps, who has 2FA, the OAuth
+Admins manage people on the **Users** page: who has which apps, which 2FA each person uses (TOTP, SSO or none), the OAuth
 allowlist and every token on the server.
 
 <p align="center">

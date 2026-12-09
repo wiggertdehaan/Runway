@@ -27,7 +27,9 @@ export type SettingKey =
   | "description_backfill_v1"
   | "setup_token"
   | "instance_color"
-  | "instance_name";
+  | "instance_name"
+  | "require_2fa"
+  | "sso_counts_as_2fa";
 
 export function getSetting(key: SettingKey): string | undefined {
   const row = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as
