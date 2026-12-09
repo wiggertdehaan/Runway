@@ -78,10 +78,12 @@ import {
   deleteUser,
   getUser,
   getUserByUsername,
+  getUserByEmail,
   isAdmin,
   isTotpEnabled,
   listUsers,
   setPassword,
+  setUserEmail,
   setTotpPending,
   setUserRole,
   countAdmins,
@@ -92,6 +94,7 @@ import {
 import { safeReturn } from "./oauth.js";
 import { safeReturnTo } from "../auth/oauth-access.js";
 import { parseAccessEntry } from "../auth/oauth-access.js";
+import { canUnlink, LINK_ERRORS } from "../auth/oauth-link.js";
 import { addAccess, listAccess, removeAccess } from "../db/oauth-access.js";
 import { createSession, deleteAllUserSessions, deleteSession, getSessionUser } from "../db/sessions.js";
 import {
@@ -2628,6 +2631,8 @@ webRoutes.get("/users", (c) => {
     username: u.username,
     role: u.role === "admin" ? "admin" : "member",
     totpEnabled: isTotpEnabled(u),
+    email: u.email,
+    ssoProvider: u.oauth_sub ? u.oauth_provider : null,
     twoFaLockedUntil: locked.get(u.id) ?? null,
     createdAt: u.created_at,
     appNames: allApps
@@ -2810,6 +2815,34 @@ webRoutes.post("/users", async (c) => {
   logAudit(current.id, current.username, "user_created", {
     targetUserId: newUser.id,
     targetUsername: newUser.username,
+  });
+  return c.redirect("/users");
+});
+
+/**
+ * An admin sets (or clears) the address a person signs in with through Google
+ * or Microsoft, so their first SSO login lands on their own account and apps.
+ * Members have no such field: they could claim an address that is not theirs.
+ */
+webRoutes.post("/users/:id/email", async (c) => {
+  const current = c.get("user");
+  const target = getUser(c.req.param("id"));
+  if (!target) return c.redirect("/users");
+  if (target.oauth_sub) return c.redirect("/users?error=email_linked");
+  const raw = (((await c.req.parseBody())["email"] as string | undefined) ?? "").trim().toLowerCase();
+  let email: string | null = null;
+  if (raw) {
+    const entry = parseAccessEntry(raw);
+    if (!entry || entry.kind !== "email") return c.redirect("/users?error=email_invalid");
+    const owner = getUserByEmail(entry.value);
+    if (owner && owner.id !== target.id) return c.redirect("/users?error=email_taken");
+    email = entry.value;
+  }
+  setUserEmail(target.id, email);
+  logAudit(current.id, current.username, "user_email_set", {
+    targetUserId: target.id,
+    targetUsername: target.username,
+    detail: email ? `email=${email}` : "email=cleared",
   });
   return c.redirect("/users");
 });
@@ -4153,6 +4186,46 @@ webRoutes.get("/account", (c) => {
     </div>
   `;
 
+  const linkError = c.req.query("link_error");
+  const providerLabel = user.oauth_provider === "microsoft" ? "Microsoft" : "Google";
+  const ssoConfigured = (p: "google" | "microsoft") =>
+    !!getSetting(`oauth_${p}_client_id` as any) && !!getSetting(`oauth_${p}_client_secret` as any);
+  const linkButtons = (["google", "microsoft"] as const)
+    .filter(ssoConfigured)
+    .map(
+      (p) => `<form method="POST" action="/account/link/${p}" style="margin:0">
+          <button type="submit" style="width:auto">Link ${p === "google" ? "Google" : "Microsoft"}</button>
+        </form>`
+    )
+    .join("");
+  const ssoCard = `
+    <div class="card" id="sso">
+      <h2>Single sign-on</h2>
+      ${c.req.query("linked") ? '<p style="color:var(--ok);margin:0.5rem 0 0">Linked.</p>' : ""}
+      ${c.req.query("unlinked") ? '<p style="color:var(--ok);margin:0.5rem 0 0">Unlinked.</p>' : ""}
+      ${linkError ? `<div class="error" style="margin-top:0.5rem">${escapeHtml(LINK_ERRORS[linkError] ?? "Linking failed.")}</div>` : ""}
+      ${
+        user.oauth_sub
+          ? `<p class="meta" style="margin-top:0.5rem">
+              Linked to ${escapeHtml(providerLabel)} as <strong>${escapeHtml(user.email ?? "")}</strong>.
+              You can sign in with it and keep this account and its apps.
+            </p>
+            ${
+              canUnlink(user)
+                ? `<form method="POST" action="/account/unlink" style="margin-top:0.75rem" onsubmit="return confirm('Unlink ${escapeHtml(providerLabel)}? You can still sign in with your password.')">
+                    <button class="danger" type="submit" style="width:auto">Unlink</button>
+                  </form>`
+                : `<p class="meta" style="margin-top:0.5rem">This account has no password, so it cannot be unlinked.</p>`
+            }`
+          : `<p class="meta" style="margin-top:0.5rem">
+              ${user.email ? `Address on this account: <strong>${escapeHtml(user.email)}</strong>. ` : ""}Link a Google or Microsoft account so signing in with it opens
+              this account instead of a new one. The address must be verified by the provider${user.email ? " and match the one above" : ""}.
+            </p>
+            ${linkButtons ? `<div class="flex" style="gap:0.5rem;margin-top:0.75rem">${linkButtons}</div>` : '<p class="meta" style="margin-top:0.5rem">No SSO provider is set up on this server.</p>'}`
+      }
+    </div>
+  `;
+
   const twofaCard = enabled
     ? `
       <div class="card">
@@ -4291,6 +4364,7 @@ webRoutes.get("/account", (c) => {
         </p>
       </div>
       ${passwordCard}
+      ${ssoCard}
       ${twofaCard}
       ${accessTokensCard}
       ${tokensCard}

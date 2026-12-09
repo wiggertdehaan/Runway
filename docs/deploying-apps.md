@@ -219,6 +219,18 @@ How it works, and what to know:
   reason. Microsoft only counts as verified when the optional `xms_edov` claim is
   present in the ID token, so enable it in the Entra app registration if you use
   Microsoft.
+- **Linking an existing account.** An account made with a password has no email
+  address, so its first SSO login would be refused or open a new account without
+  its apps. On the **Account** page the person presses **Link Google** or **Link
+  Microsoft** and signs in at the provider: the provider's verified address
+  becomes the account's address and the identity is pinned to it. It is refused
+  when the address is unverified, when the address or the identity already
+  belongs to another account, or when an admin set a different address for the
+  account. There is no free-text email field for members, so nobody can claim an
+  address that is not theirs. An admin can set the address of someone else on the
+  **Users** page (audit: `user_email_set`). **Unlink** is only offered when the
+  account has a password, so nobody locks themselves out. Audit: `oauth_linked`,
+  `oauth_unlinked`, `oauth_link_denied`.
 - **Two cookies, never shared.** The dashboard session cookie is host-only
   (`__Host-` prefixed over HTTPS), so a deployed app never receives it. Each SSO
   app host, the Runway address and a custom domain alike, gets its own

@@ -18,8 +18,12 @@ import {
   getUserByEmail,
   createOAuthUser,
   bindOAuthIdentity,
+  getUserByOAuthIdentity,
+  linkOAuthIdentity,
+  unlinkOAuthIdentity,
   type User,
 } from "../db/users.js";
+import { decideLink, canUnlink, LINK_ERRORS } from "../auth/oauth-link.js";
 import { decideOAuthLogin, safeReturnTo } from "../auth/oauth-access.js";
 import { isAccessAllowed, consumeInvite } from "../db/oauth-access.js";
 import { createSession, getSessionUser } from "../db/sessions.js";
@@ -49,6 +53,8 @@ const STATE_COOKIE = "runway_oauth_state";
 const NONCE_COOKIE = "runway_oauth_nonce";
 const PKCE_COOKIE = "runway_oauth_pkce";
 const RETURN_COOKIE = "runway_oauth_return";
+// Set only by the signed-in "Link" button: the id of the account to link to.
+const LINK_COOKIE = "runway_oauth_link";
 
 function dashboardOrigin(): string {
   const domain = process.env.DASHBOARD_DOMAIN;
@@ -95,39 +101,43 @@ function callbackUrl(provider: OAuthProvider): string {
 
 // ── OAuth start ─────────────────────────────────────────
 
-function startHandler(provider: OAuthProvider) {
-  return (c: any) => {
-    const config = getProviderConfig(provider);
-    if (!config) {
-      return c.text(`${provider.name} OAuth is not configured`, 500);
-    }
+function beginAuth(c: any, provider: OAuthProvider, returnTo: string, linkUserId?: string) {
+  const config = getProviderConfig(provider);
+  if (!config) {
+    return c.text(`${provider.name} OAuth is not configured`, 500);
+  }
 
-    const state = generateState();
-    const nonce = generateNonce();
-    const pkce = generatePkcePair();
-    // S17: only a relative path or one of our own hosts survives.
-    const returnTo = safeReturn(c.req.query("return_to"));
+  const state = generateState();
+  const nonce = generateNonce();
+  const pkce = generatePkcePair();
 
-    const transientCookie = {
-      httpOnly: true,
-      sameSite: "Lax" as const,
-      path: "/",
-      maxAge: 300,
-      secure: isSecureRequest(c),
-    };
-
-    setCookie(c, STATE_COOKIE, state, transientCookie);
-    setCookie(c, NONCE_COOKIE, nonce, transientCookie);
-    setCookie(c, PKCE_COOKIE, pkce.verifier, transientCookie);
-    setCookie(c, RETURN_COOKIE, returnTo, transientCookie);
-
-    const url = buildAuthUrl(provider, config.clientId, callbackUrl(provider), {
-      state,
-      nonce,
-      codeChallenge: pkce.challenge,
-    });
-    return c.redirect(url);
+  const transientCookie = {
+    httpOnly: true,
+    sameSite: "Lax" as const,
+    path: "/",
+    maxAge: 300,
+    secure: isSecureRequest(c),
   };
+
+  setCookie(c, STATE_COOKIE, state, transientCookie);
+  setCookie(c, NONCE_COOKIE, nonce, transientCookie);
+  setCookie(c, PKCE_COOKIE, pkce.verifier, transientCookie);
+  setCookie(c, RETURN_COOKIE, returnTo, transientCookie);
+  // A plain sign-in must never inherit a link flag from an abandoned attempt.
+  if (linkUserId) setCookie(c, LINK_COOKIE, linkUserId, transientCookie);
+  else deleteCookie(c, LINK_COOKIE, { path: "/" });
+
+  const url = buildAuthUrl(provider, config.clientId, callbackUrl(provider), {
+    state,
+    nonce,
+    codeChallenge: pkce.challenge,
+  });
+  return c.redirect(url);
+}
+
+function startHandler(provider: OAuthProvider) {
+  // S17: only a relative path or one of our own hosts survives.
+  return (c: any) => beginAuth(c, provider, safeReturn(c.req.query("return_to")));
 }
 
 /**
@@ -161,20 +171,27 @@ function callbackHandler(provider: OAuthProvider) {
     const stateCookie = getCookie(c, STATE_COOKIE);
     const nonceCookie = getCookie(c, NONCE_COOKIE);
     const pkceCookie = getCookie(c, PKCE_COOKIE);
+    const linkCookie = getCookie(c, LINK_COOKIE);
+    deleteCookie(c, LINK_COOKIE, { path: "/" });
     deleteCookie(c, STATE_COOKIE, { path: "/" });
     deleteCookie(c, NONCE_COOKIE, { path: "/" });
     deleteCookie(c, PKCE_COOKIE, { path: "/" });
 
+    // Linking comes from the signed-in Account page and ends back there.
+    const linking = linkCookie !== undefined;
+    const fail = (code: string, linkCode: string) =>
+      c.redirect(linking ? `/account?link_error=${linkCode}` : `/login?error=${code}`);
+
     if (!stateParam || !safeCookieEquals(stateParam, stateCookie)) {
-      return c.redirect("/login?error=oauth_state");
+      return fail("oauth_state", "state");
     }
     if (!pkceCookie) {
-      return c.redirect("/login?error=oauth_state");
+      return fail("oauth_state", "state");
     }
 
     const code = c.req.query("code");
     if (!code) {
-      return c.redirect("/login?error=oauth_no_code");
+      return fail("oauth_no_code", "exchange");
     }
 
     let email: string;
@@ -191,17 +208,45 @@ function callbackHandler(provider: OAuthProvider) {
       );
       const claims = decodeIdToken(tokens.id_token);
       if (!claims.nonce || !safeCookieEquals(claims.nonce, nonceCookie)) {
-        return c.redirect("/login?error=oauth_nonce");
+        return fail("oauth_nonce", "state");
       }
       if (!claims.email) {
-        return c.redirect("/login?error=oauth_no_email");
+        return fail("oauth_no_email", "unverified_email");
       }
       email = claims.email.toLowerCase();
       sub = claims.sub;
       verified = isEmailVerified(provider.name, claims);
     } catch (err: any) {
       console.error(`OAuth callback error (${provider.name}):`, err?.message);
-      return c.redirect("/login?error=oauth_exchange");
+      return fail("oauth_exchange", "exchange");
+    }
+
+    if (linking) {
+      const token = readSessionToken(c);
+      const self = token ? getSessionUser(token) : undefined;
+      // The flow must finish in the session that started it.
+      if (!self || self.id !== linkCookie) return c.redirect("/account?link_error=session");
+      const decision = decideLink({
+        provider: provider.name,
+        sub,
+        emailVerified: verified,
+        email,
+        self,
+        emailOwnerId: getUserByEmail(email)?.id ?? null,
+        identityOwnerId: getUserByOAuthIdentity(provider.name, sub)?.id ?? null,
+      });
+      if (decision.action === "deny") {
+        logAudit(self.id, self.username, "oauth_link_denied", {
+          detail: `provider=${provider.name} reason=${decision.reason}`,
+        });
+        return c.redirect(`/account?link_error=${decision.reason}`);
+      }
+      if (decision.changed) {
+        linkOAuthIdentity(self.id, email, provider.name, sub);
+        logAudit(self.id, self.username, "oauth_linked", { detail: `provider=${provider.name}` });
+      }
+      deleteCookie(c, RETURN_COOKIE, { path: "/" });
+      return c.redirect("/account?linked=1");
     }
 
     // S01: an unverified address never signs in or links, and a stranger
@@ -258,6 +303,41 @@ function callbackHandler(provider: OAuthProvider) {
 
 oauthRoutes.get("/auth/google/callback", callbackHandler(GOOGLE));
 oauthRoutes.get("/auth/microsoft/callback", callbackHandler(MICROSOFT));
+
+// ── Link / unlink (signed-in) ───────────────────────────
+//
+// The provider's verified address becomes the account's address; there is no
+// free-text email field for members, so nobody can claim an address that is
+// not theirs. POSTs are CSRF-checked by the global middleware.
+
+function signedInUser(c: any): User | undefined {
+  const token = readSessionToken(c);
+  return token ? getSessionUser(token) : undefined;
+}
+
+function providerByName(name: string): OAuthProvider | null {
+  return name === "google" ? GOOGLE : name === "microsoft" ? MICROSOFT : null;
+}
+
+oauthRoutes.post("/account/link/:provider", (c) => {
+  const user = signedInUser(c);
+  if (!user) return c.redirect("/login");
+  const provider = providerByName(c.req.param("provider"));
+  if (!provider) return c.redirect("/account");
+  if (user.oauth_sub) return c.redirect("/account?link_error=already_linked");
+  if (!getProviderConfig(provider)) return c.redirect("/account?link_error=exchange");
+  return beginAuth(c, provider, "/account", user.id);
+});
+
+oauthRoutes.post("/account/unlink", (c) => {
+  const user = signedInUser(c);
+  if (!user) return c.redirect("/login");
+  if (!canUnlink(user)) return c.redirect("/account?link_error=no_password");
+  const provider = user.oauth_provider ?? "unknown";
+  unlinkOAuthIdentity(user.id);
+  logAudit(user.id, user.username, "oauth_unlinked", { detail: `provider=${provider}` });
+  return c.redirect("/account?unlinked=1");
+});
 
 // ── Forward-auth verify ─────────────────────────────────
 //

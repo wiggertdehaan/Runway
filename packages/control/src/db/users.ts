@@ -15,12 +15,18 @@ export interface User {
   oauth_sub: string | null;
   totp_secret: string | null;
   totp_enabled: number; // 0 | 1 from SQLite
+  /** 0 for accounts made by an SSO login that never chose a password. */
+  password_set: number;
   role: Role;
   created_at: string;
 }
 
 export function isTotpEnabled(user: User): boolean {
   return user.totp_enabled === 1 && !!user.totp_secret;
+}
+
+export function hasPassword(user: Pick<User, "password_set">): boolean {
+  return user.password_set !== 0;
 }
 
 export function isAdmin(user: User): boolean {
@@ -80,8 +86,8 @@ export async function createOAuthUser(
   }
   const password_hash = await hashPassword(nanoid(64));
   db.prepare(
-    `INSERT INTO users (id, username, password_hash, email, oauth_provider, oauth_sub, role)
-     VALUES (?, ?, ?, ?, ?, ?, 'member')`
+    `INSERT INTO users (id, username, password_hash, email, oauth_provider, oauth_sub, role, password_set)
+     VALUES (?, ?, ?, ?, ?, ?, 'member', 0)`
   ).run(id, username, password_hash, email.toLowerCase(), provider, sub);
   return getUser(id)!;
 }
@@ -95,6 +101,32 @@ export function bindOAuthIdentity(
   db.prepare(
     `UPDATE users SET oauth_provider = ?, oauth_sub = ? WHERE id = ? AND oauth_sub IS NULL`
   ).run(provider, sub, userId);
+}
+
+/** The account pinned to this provider identity, if any. */
+export function getUserByOAuthIdentity(provider: string, sub: string): User | undefined {
+  return db
+    .prepare(`SELECT * FROM users WHERE oauth_provider = ? AND oauth_sub = ?`)
+    .get(provider, sub) as unknown as User | undefined;
+}
+
+/** Set the address and pin the identity in one statement (a verified link). */
+export function linkOAuthIdentity(
+  userId: string,
+  email: string,
+  provider: string,
+  sub: string
+): void {
+  db.prepare(
+    `UPDATE users SET email = ?, oauth_provider = ?, oauth_sub = ? WHERE id = ?`
+  ).run(email.toLowerCase(), provider, sub, userId);
+}
+
+/** Drop the pinned identity. The address stays: app allowlists use it. */
+export function unlinkOAuthIdentity(userId: string): void {
+  db.prepare(
+    `UPDATE users SET oauth_provider = NULL, oauth_sub = NULL WHERE id = ?`
+  ).run(userId);
 }
 
 export function setUserRole(id: string, role: Role): void {
@@ -166,7 +198,7 @@ export function deleteUser(id: string): number | null {
 
 export async function setPassword(userId: string, password: string): Promise<void> {
   const password_hash = await hashPassword(password);
-  db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(
+  db.prepare(`UPDATE users SET password_hash = ?, password_set = 1 WHERE id = ?`).run(
     password_hash,
     userId
   );

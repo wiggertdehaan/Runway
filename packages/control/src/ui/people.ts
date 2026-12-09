@@ -29,6 +29,10 @@ export interface PersonRow {
   /** When the second-factor lock ends (ms since epoch), or null when not locked. */
   twoFaLockedUntil?: number | null;
   createdAt: string;
+  /** Address on the account (set by an admin or by linking Google/Microsoft). */
+  email?: string | null;
+  /** Provider the account is linked to, if any. */
+  ssoProvider?: string | null;
   /** Names of the apps this person created. Admins see all apps anyway. */
   appNames: string[];
 }
@@ -97,10 +101,21 @@ function actions(row: PersonRow, ctx: PeopleContext): string {
          </span>
        </form>`
     : "";
+  // An admin may set the address (members cannot: that would let them claim
+  // someone else's). With a linked identity the address is the provider's.
+  const emailForm = row.ssoProvider
+    ? ""
+    : `<form method="POST" action="/users/${id}/email" class="inline-form">
+         <label class="meta" for="email-${escapeHtml(row.id)}">Email for Google/Microsoft sign-in (empty removes it)</label>
+         <span class="flex">
+           <input type="email" id="email-${escapeHtml(row.id)}" name="email" value="${escapeHtml(row.email ?? "")}" placeholder="name@example.com" maxlength="254" />
+           <button type="submit" class="ghost">Save email</button>
+         </span>
+       </form>`;
   const deleteForm = `<form method="POST" action="/users/${id}/delete" class="inline-form" onsubmit="return confirm('Delete ${escapeHtml(row.username).replace(/'/g, "&#39;")}? Their sign-in stops working. Their apps stay, with no owner: only admins can manage them.')">
        <button class="danger" type="submit">Delete</button>
      </form>`;
-  return `<div class="person-actions">${unlockForm}${roleForm}${resetForm}${deleteForm}</div>`;
+  return `<div class="person-actions">${unlockForm}${roleForm}${emailForm}${resetForm}${deleteForm}</div>`;
 }
 
 export function renderPersonCard(row: PersonRow, ctx: PeopleContext): string {
@@ -113,7 +128,7 @@ export function renderPersonCard(row: PersonRow, ctx: PeopleContext): string {
           ${twoFaTag(row.totpEnabled)}
           ${lockTag(row.twoFaLockedUntil)}
         </div>
-        <p class="meta">${escapeHtml(appsLabel(row.role, row.appNames))} &middot; added ${escapeHtml(row.createdAt)}</p>
+        <p class="meta">${escapeHtml(appsLabel(row.role, row.appNames))}${row.email ? ` &middot; ${escapeHtml(row.email)}${row.ssoProvider ? ` (${escapeHtml(row.ssoProvider)})` : ""}` : ""} &middot; added ${escapeHtml(row.createdAt)}</p>
       </div>
       ${actions(row, ctx)}
     </div>`;
@@ -133,6 +148,12 @@ export function peopleError(code: string | undefined): string {
       ? "Refused: that would leave zero admins. Make another user an admin first."
       : code === "needs_2fa"
         ? "Turn on 2FA on your own account before resetting it for others."
+        : code === "email_invalid"
+          ? "That is not a valid email address."
+          : code === "email_taken"
+            ? "Another account already has that address."
+            : code === "email_linked"
+              ? "This account is linked to a Google/Microsoft identity; its address follows that identity."
         : code === "2fa_locked"
           ? "Too many wrong 2FA codes on your account. Try again in a few minutes."
           : "That 2FA code did not work. Use the current code from your own authenticator app.";
