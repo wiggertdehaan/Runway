@@ -232,13 +232,15 @@ describe("inspectTarFile", () => {
     }
   });
 
-  it("never sees a GNU sparse entry: the parser skips it, so it is neither counted nor unpacked", async () => {
+  it("rejects a GNU sparse entry (tar 8 reports it; tar 7 silently skipped it) and writes nothing", async () => {
     const p = write("sparse.tar", makeTar([{ name: "ok", data: "x" }, { name: "sp", type: "S", data: "y" }]));
-    const stats = await inspectTarFile(p, LIMITS);
-    expect(stats.entries).toBe(1);
+    const e = await rejection(inspectTarFile(p, LIMITS));
+    expect(e?.code).toBe("type");
     const dest = join(dir, "out-sparse");
-    await extractTarSafe(p, dest, LIMITS);
+    const e2 = await rejection(extractTarSafe(p, dest, LIMITS));
+    expect(e2?.code).toBe("type");
     expect(existsSync(join(dest, "sp"))).toBe(false);
+    expect(existsSync(join(dest, "ok"))).toBe(false);
   });
 
   it("calls an archive without any entry empty or invalid", async () => {

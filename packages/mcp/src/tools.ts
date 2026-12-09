@@ -9,8 +9,6 @@ import { collectEvents, listApps, listRunways, renderMultiEvents } from "./multi
 import type { RunwayRegistry } from "./registry.js";
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import * as tar from "tar";
 
 const RUNTIMES = ["node", "python", "go", "static"] as const;
@@ -384,7 +382,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
       }
 
       try {
-        await pipeline(Readable.from(tarBuffer), tar.x({ cwd: dest }));
+        await tar.extract({ input: tarBuffer, cwd: dest });
       } catch (err: any) {
         return {
           content: [
