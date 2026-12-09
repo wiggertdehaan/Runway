@@ -216,6 +216,18 @@ export function migrate() {
   if (!userColumns.some((c) => c.name === "oauth_sub")) {
     db.exec(`ALTER TABLE users ADD COLUMN oauth_sub TEXT`);
   }
+  // Accounts made by a Google/Microsoft sign-in have a random password nobody
+  // knows. `password_set` tells those apart from accounts with a real one, so
+  // an identity can only be unlinked when a password remains to sign in with.
+  if (!userColumns.some((c) => c.name === "password_set")) {
+    db.exec(`ALTER TABLE users ADD COLUMN password_set INTEGER NOT NULL DEFAULT 1`);
+    // Backfill once: accounts the OAuth login created and that never set a password.
+    db.exec(`
+      UPDATE users SET password_set = 0
+      WHERE id IN (SELECT user_id FROM audit_log WHERE action = 'user_created_oauth')
+        AND id NOT IN (SELECT user_id FROM audit_log WHERE action = 'password_changed')
+    `);
+  }
   // S01: who may create an account by signing in with Google/Microsoft.
   // Empty by default: nobody new gets in until an admin allows them.
   db.exec(`
