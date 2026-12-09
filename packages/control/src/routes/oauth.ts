@@ -26,10 +26,16 @@ import {
 import { decideLink, canUnlink, LINK_ERRORS } from "../auth/oauth-link.js";
 import { decideOAuthLogin, safeReturnTo } from "../auth/oauth-access.js";
 import { isAccessAllowed, consumeInvite } from "../db/oauth-access.js";
-import { createSession, getSessionUser } from "../db/sessions.js";
+import { createSession, getSessionUser, getSessionContext } from "../db/sessions.js";
+import { tokenRefusedFor2fa } from "../middleware/twofa-token.js";
+import { createPreauthSession } from "../db/preauth.js";
+import { getPolicy } from "../db/twofa-policy.js";
+import { sessionCompliant, ssoNeedsTotpStep } from "../auth/twofa-policy.js";
 import { createSsoTicket, redeemSsoTicket, createSsoSession, getSsoSession } from "../db/sso-sessions.js";
 import { getUser } from "../db/users.js";
 import {
+  LOGIN_RETURN_COOKIE,
+  PREAUTH_COOKIE,
   readSessionToken,
   setSessionCookie,
   ssoCookieName,
@@ -287,15 +293,34 @@ function callbackHandler(provider: OAuthProvider) {
       if (decision.bindIdentity) bindOAuthIdentity(user.id, provider.name, sub);
     }
 
-    // Create session
-    const session = createSession(user.id);
-    setSessionCookie(c, session.token);
-
-    logAudit(user.id, user.username, "login_oauth", { detail: `provider=${provider.name}` });
-
     // Validate again: the cookie is ours, but it is the user's to edit.
     const returnTo = safeReturn(getCookie(c, RETURN_COOKIE));
     deleteCookie(c, RETURN_COOKIE, { path: "/" });
+
+    // "SSO counts as 2FA" is off and the rule covers this person: SSO is only
+    // the first step, the authenticator code follows on the usual 2FA screen.
+    if (ssoNeedsTotpStep(getPolicy(), user)) {
+      const preauth = createPreauthSession(user.id);
+      const transient = {
+        httpOnly: true,
+        sameSite: "Lax" as const,
+        path: "/",
+        maxAge: 5 * 60,
+        secure: isSecureRequest(c),
+      };
+      setCookie(c, PREAUTH_COOKIE, preauth.token, transient);
+      // /login/2fa reads the path from its own cookie, which only holds
+      // dashboard-relative paths.
+      if (returnTo.startsWith("/")) setCookie(c, LOGIN_RETURN_COOKIE, returnTo, transient);
+      logAudit(user.id, user.username, "login_oauth_pending_2fa", { detail: `provider=${provider.name}` });
+      return c.redirect("/login/2fa");
+    }
+
+    // Create session
+    const session = createSession(user.id, { viaSso: true });
+    setSessionCookie(c, session.token);
+
+    logAudit(user.id, user.username, "login_oauth", { detail: `provider=${provider.name}` });
 
     return c.redirect(returnTo);
   };
@@ -391,7 +416,8 @@ oauthRoutes.get("/auth/verify", (c) => {
     decision = decideForwardAuth({
       host,
       app,
-      hasSession: !!user,
+      // An app sign-in of someone the 2FA rule now refuses is treated as signed out.
+      hasSession: !!user && !tokenRefusedFor2fa(user.id),
       user,
       emailAllowed: isEmailAllowedForApp,
     });
@@ -428,9 +454,14 @@ oauthRoutes.get("/sso/start", (c) => {
   if (!app || !app.sso_enabled) return c.text("Forbidden", 403);
 
   const token = readSessionToken(c);
-  const user = token ? getSessionUser(token) : undefined;
+  const ctx = token ? getSessionContext(token) : undefined;
+  const user = ctx?.user;
   if (!token || !user) {
     return c.redirect(`/login?return_to=${encodeURIComponent(ssoStartPath(host, uri))}`, 302);
+  }
+  if (!sessionCompliant(getPolicy(), user, { viaSso: ctx!.viaSso })) {
+    // Same screen as the dashboard: set 2FA up first.
+    return c.redirect("/account/2fa/required", 302);
   }
   if (!user.email || !isEmailAllowedForApp(app.id, user.email)) {
     return c.text("Forbidden: your email is not in the allowlist for this app", 403);

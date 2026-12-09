@@ -26,6 +26,10 @@ export interface PersonRow {
   username: string;
   role: "admin" | "member";
   totpEnabled: boolean;
+  /** Which second factor counts for this person right now. */
+  twoFaMethod?: "totp" | "sso" | "none";
+  /** True when the instance-wide rule covers this person. */
+  twoFaRequired?: boolean;
   /** When the second-factor lock ends (ms since epoch), or null when not locked. */
   twoFaLockedUntil?: number | null;
   createdAt: string;
@@ -45,6 +49,19 @@ export interface PeopleContext {
 /** Neutral role tag. A member is a normal state, so no status colour. */
 export function roleTag(role: "admin" | "member"): string {
   return `<span class="tag">${role === "admin" ? "Admin" : "Member"}</span>`;
+}
+
+/**
+ * The factor behind a person's 2FA: TOTP, SSO (linked identity, when SSO
+ * counts) or none. With the rule on and nothing in place, "none" is amber and
+ * says they are held at the setup screen.
+ */
+export function methodTag(method: "totp" | "sso" | "none", required = false): string {
+  if (method === "totp") return '<span class="tag tag-ok" title="Authenticator app">2FA: TOTP</span>';
+  if (method === "sso") return '<span class="tag tag-ok" title="Signs in with Google or Microsoft, which counts as the second factor">2FA: SSO</span>';
+  return required
+    ? '<span class="tag tag-warn" title="Required, but not set up: this person can only set up 2FA or sign out">2FA: none (required)</span>'
+    : '<span class="tag tag-warn" title="This person has no second factor">2FA: none</span>';
 }
 
 /** 2FA on is green, 2FA off is amber: a recommendation, not an error. */
@@ -125,7 +142,7 @@ export function renderPersonCard(row: PersonRow, ctx: PeopleContext): string {
         <div class="person-head">
           <h2>${escapeHtml(row.username)}</h2>
           ${roleTag(row.role)}
-          ${twoFaTag(row.totpEnabled)}
+          ${row.twoFaMethod ? methodTag(row.twoFaMethod, row.twoFaRequired) : twoFaTag(row.totpEnabled)}
           ${lockTag(row.twoFaLockedUntil)}
         </div>
         <p class="meta">${escapeHtml(appsLabel(row.role, row.appNames))}${row.email ? ` &middot; ${escapeHtml(row.email)}${row.ssoProvider ? ` (${escapeHtml(row.ssoProvider)})` : ""}` : ""} &middot; added ${escapeHtml(row.createdAt)}</p>

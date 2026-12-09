@@ -20,6 +20,9 @@ export const SESSION_COOKIE_PLAIN = "runway_session";
 export const SESSION_COOKIE_HOST = "__Host-runway_session";
 export const SSO_COOKIE_PLAIN = "runway_sso";
 export const SSO_COOKIE_HOST = "__Host-runway_sso";
+export const PREAUTH_COOKIE = "runway_preauth";
+// Where to go after a successful sign-in; a short host-only cookie, relative paths only.
+export const LOGIN_RETURN_COOKIE = "runway_login_return";
 
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
 /** A signed-in app visit is good for a working day; the parent session also has to be alive. */

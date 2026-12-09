@@ -216,6 +216,12 @@ export function migrate() {
   if (!userColumns.some((c) => c.name === "oauth_sub")) {
     db.exec(`ALTER TABLE users ADD COLUMN oauth_sub TEXT`);
   }
+  // A session born from a Google/Microsoft sign-in. With the "SSO counts as a
+  // second factor" setting on, such a session satisfies the 2FA rule.
+  const sessionColumns = db.prepare("PRAGMA table_info(sessions)").all() as Array<{ name: string }>;
+  if (!sessionColumns.some((c) => c.name === "via_sso")) {
+    db.exec(`ALTER TABLE sessions ADD COLUMN via_sso INTEGER NOT NULL DEFAULT 0`);
+  }
   // Accounts made by a Google/Microsoft sign-in have a random password nobody
   // knows. `password_set` tells those apart from accounts with a real one, so
   // an identity can only be unlinked when a password remains to sign in with.

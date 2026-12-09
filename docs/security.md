@@ -55,6 +55,20 @@ and environment of apps, the database, the TLS certificates and the build cache.
   for a minute, then 5, 15 and 60 minutes, and a correct code is refused while a lock
   runs. A correct password does not reset the count. An admin can unlock on the Users
   page. A code can be used once.
+- **Requiring 2FA.** An admin can make 2FA mandatory under **Settings → Require
+  two-factor authentication**: off, administrators only, or everyone. It is judged on
+  every request, so there is no grace period and existing sessions are held at their
+  next request. A person who does not comply can only set 2FA up (the usual QR and
+  backup codes flow) or sign out, every other page and the admin JSON API refuse them,
+  and their `rwu_` and `rwd_` tokens answer 403 with a message saying why until they
+  do. App keys (`rwy_`) belong to an app and are not affected. Compliant means TOTP is
+  on, or (setting **SSO counts as the second factor**, on by default) the session came
+  from a Google or Microsoft sign-in, or for a token the account has a linked identity.
+  A password sign-in always needs TOTP once the rule covers the person. With the SSO
+  setting off, people with an authenticator are asked for a code after the SSO step and
+  people without one must set it up. Switching the rule on is refused when the admin's
+  own session would not comply. A reset of someone's 2FA by an admin sends them back
+  to setup at their next sign-in. Audit: `require_2fa_changed`, `2fa_enrolled_forced`.
 - Sign-in attempts are limited to 5 failures per 15 minutes per address, kept in
   SQLite so a restart does not reset them.
 - Google and Microsoft sign-in uses the authorization code flow with a random `state`
@@ -202,7 +216,8 @@ Be clear about what Runway does not do:
 
 - Keep the dashboard on HTTPS only and the setup token private. Make the first admin
   account straight after installing.
-- Turn on 2FA for every admin.
+- Turn on 2FA for every admin, then set **Require two-factor authentication** to at least
+  administrators.
 - Fill the OAuth allowlist with a domain you control, never a public one such as
   `gmail.com`.
 - Use user tokens with the smallest scope and a short expiry for agents and CI, and

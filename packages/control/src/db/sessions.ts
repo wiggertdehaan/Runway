@@ -12,15 +12,15 @@ export interface Session {
   created_at: string;
 }
 
-export function createSession(userId: string): Session {
+export function createSession(userId: string, opts: { viaSso?: boolean } = {}): Session {
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(
     Date.now() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000
   ).toISOString();
 
   db.prepare(
-    `INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)`
-  ).run(token, userId, expiresAt);
+    `INSERT INTO sessions (token, user_id, expires_at, via_sso) VALUES (?, ?, ?, ?)`
+  ).run(token, userId, expiresAt, opts.viaSso ? 1 : 0);
 
   return {
     token,
@@ -40,6 +40,21 @@ export function getSessionUser(token: string): User | undefined {
     )
     .get(token) as unknown as User | undefined;
   return row;
+}
+
+/** The person behind a live session, and whether it came from an SSO sign-in. */
+export function getSessionContext(token: string): { user: User; viaSso: boolean } | undefined {
+  const row = db
+    .prepare(
+      `SELECT u.*, s.via_sso AS __via_sso
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token = ? AND s.expires_at > datetime('now')`
+    )
+    .get(token) as unknown as (User & { __via_sso: number }) | undefined;
+  if (!row) return undefined;
+  const { __via_sso, ...user } = row;
+  return { user: user as User, viaSso: __via_sso === 1 };
 }
 
 export function deleteSession(token: string): void {

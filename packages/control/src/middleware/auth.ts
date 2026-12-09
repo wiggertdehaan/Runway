@@ -6,6 +6,7 @@ import { getUserTokenByToken, touchUserToken } from "../db/user-tokens.js";
 import { tokenKindOf } from "../util/token-hash.js";
 import type { Scope } from "../util/token-scopes.js";
 import { getClientIp } from "./rate-limit.js";
+import { TWOFA_TOKEN_MESSAGE, tokenRefusedFor2fa } from "./twofa-token.js";
 import { guessBlocked, recordWrongKey } from "./token-limit.js";
 
 /**
@@ -80,6 +81,10 @@ export async function apiAuth(c: Context, next: Next) {
       recordWrongKey(c);
       denied(c, "unknown_token", "user-token");
       return c.json({ error: "Invalid or expired token" }, 401);
+    }
+    if (tokenRefusedFor2fa(user.id)) {
+      denied(c, "2fa_required", "user-token");
+      return c.json({ error: TWOFA_TOKEN_MESSAGE }, 403);
     }
     touchUserToken(token.id);
     c.set("actor", {
