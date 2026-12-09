@@ -1,6 +1,6 @@
-# Dependabot is still read from the default branch (main), but every
-# PR it opens must target `develop` so our GitFlow stays clean —
-# upgrades flow develop → main via the normal release PR path.
+# Dependabot is read from the default branch (main) and its PRs target
+# main too: features are merged straight into main, and `develop` is not
+# kept up to date, so PRs aimed at it would never land.
 #
 # One npm entry covers the whole pnpm workspace (root + both packages)
 # so the grouping below spans all three package.json files and the
@@ -18,7 +18,7 @@ updates:
       - /packages/mcp
     schedule:
       interval: weekly
-    target-branch: develop
+    target-branch: main
     open-pull-requests-limit: 10
     commit-message:
       prefix: deps
