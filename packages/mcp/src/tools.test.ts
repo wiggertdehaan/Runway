@@ -3,12 +3,13 @@
  * tools): the old single-key mode is unchanged, several Runways route by name
  * and app, and no tool, on any failure path, hands a credential to the model.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { create as createTar } from "tar";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunwayRegistry } from "./registry.js";
 import { registerTools } from "./tools.js";
@@ -462,5 +463,34 @@ describe("runway_set_basic_auth", () => {
     const { call } = await connect(legacyRegistry());
     expect((await call("runway_set_basic_auth", { enabled: true })).isError).toBe(true);
     expect((await call("runway_set_basic_auth", { enabled: false })).isError).toBeFalsy();
+  });
+});
+
+
+// ── runway_pull really unpacks the source (tar 8: extract takes `input`) ────
+
+describe("runway_pull", () => {
+  it("writes the files of the pulled tar into the target directory", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "runway-mcp-pull-"));
+    try {
+      const src = join(dir, "src");
+      const target = join(dir, "out");
+      mkdirSync(join(src, "lib"), { recursive: true });
+      writeFileSync(join(src, "Dockerfile"), "FROM scratch\n");
+      writeFileSync(join(src, "lib", "a.txt"), "hello");
+      const chunks: Uint8Array[] = [];
+      for await (const c of createTar({ cwd: src }, ["Dockerfile", "lib"])) chunks.push(c as Uint8Array);
+      const tarBytes = Buffer.concat(chunks);
+      stubServers({
+        "alpha.example.com": () => new Response(tarBytes, { status: 200, headers: { "content-type": "application/x-tar" } }),
+      });
+      const { call, text } = await connect(registryOf(SERVER_A));
+      const r = await call("runway_pull", { target_dir: target, app: "appxone" });
+      expect(r.isError, text(r)).toBeFalsy();
+      expect(readFileSync(join(target, "lib", "a.txt"), "utf8")).toBe("hello");
+      expect(readFileSync(join(target, "Dockerfile"), "utf8")).toBe("FROM scratch\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

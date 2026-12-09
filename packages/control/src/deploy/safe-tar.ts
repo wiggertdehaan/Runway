@@ -17,7 +17,7 @@
  */
 import { createReadStream } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
-import { Parser, extract } from "tar";
+import { entries, extract } from "tar";
 
 export type UnsafeTarCode =
   | "compressed"
@@ -220,23 +220,11 @@ export async function inspectTarFile(file: string, limits: TarLimits): Promise<T
   const stats: TarStats = { entries: 0, bytes: 0 };
   let violation: UnsafeTarError | null = null;
 
-  await new Promise<void>((resolve, reject) => {
-    const parser = new Parser({ strict: true });
-    const src = createReadStream(file);
-    let settled = false;
-    const done = (err?: unknown) => {
-      if (settled) return;
-      settled = true;
-      src.destroy();
-      if (err) reject(err);
-      else resolve();
-    };
-
-    parser.on("entry", (entry) => {
-      if (violation) {
-        entry.resume();
-        return;
-      }
+  const src = createReadStream(file);
+  try {
+    // tar 8: the entries come as an async iterator; a body need not be read.
+    // Leaving the loop on the first violation stops reading the archive.
+    for await (const entry of entries(src, { strict: true, file })) {
       try {
         checkEntry(
           { path: entry.path, type: entry.type, size: entry.size, linkpath: entry.linkpath },
@@ -245,21 +233,15 @@ export async function inspectTarFile(file: string, limits: TarLimits): Promise<T
         );
       } catch (err) {
         violation = err as UnsafeTarError;
-        // Stop reading: the rest of the archive does not matter any more.
-        done(violation);
-        return;
+        break;
       }
-      entry.resume();
-    });
-    parser.on("end", () => done());
-    parser.on("error", (err) => done(err));
-    src.on("error", (err) => done(err));
-    src.pipe(parser);
-  }).catch((err) => {
-    if (violation) throw violation;
+    }
+  } catch (err) {
     if (err instanceof UnsafeTarError) throw err;
     throw new UnsafeTarError("corrupt", "The archive is empty or not a valid tar file.");
-  });
+  } finally {
+    src.destroy();
+  }
 
   if (violation) throw violation;
   return stats;
