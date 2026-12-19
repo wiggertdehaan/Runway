@@ -29,7 +29,13 @@ export type SettingKey =
   | "instance_color"
   | "instance_name"
   | "require_2fa"
-  | "sso_counts_as_2fa";
+  | "sso_counts_as_2fa"
+  | "cf_enabled"
+  | "cf_api_token"
+  | "cf_account_id"
+  | "cf_team_domain"
+  | "cf_allowed_email_domains"
+  | "cf_origin_locked";
 
 export function getSetting(key: SettingKey): string | undefined {
   const row = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as
