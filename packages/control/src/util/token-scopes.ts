@@ -49,7 +49,14 @@ export function requiredScope(method: string, routePattern: string): Scope {
  * token (your own with deploy, anybody's with admin) and rotating an app key
  * (your own app with deploy, anybody's with admin). Their handlers decide.
  */
-export const ADMIN_ROUTES: ReadonlySet<string> = new Set(["GET /api/v1/tokens/all"]);
+export const ADMIN_ROUTES: ReadonlySet<string> = new Set([
+  "GET /api/v1/tokens/all",
+  // Cloudflare: domains and the sync are instance-wide, administrators only.
+  "GET /api/v1/cloudflare",
+  "PUT /api/v1/cloudflare/domains/:name",
+  "DELETE /api/v1/cloudflare/domains/:name",
+  "POST /api/v1/cloudflare/sync",
+]);
 
 /** Default and longest lifetime of a new user token, in days. */
 export const USER_TOKEN_DEFAULT_DAYS = 90;

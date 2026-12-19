@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { db } from "../db/index.js";
 import { ACCESS_NAME_PREFIX, type CfAccessSpec, type CloudflareApi } from "./api.js";
+import { parseEmailDomains } from "./config.js";
 import { domainForHost, type CfDomain } from "./domains.js";
 
 /** Paths of the dashboard host that have their own token check and must not sit behind a browser login. */
@@ -118,4 +119,45 @@ export async function syncAccess(api: CloudflareApi, desired: CfAccessSpec[], do
     }
   }
   return res;
+}
+
+export interface AccessApp {
+  id?: string;
+  domain: string | null;
+  custom_domain: string | null;
+  status: string;
+  cf_access: number | null;
+  cf_access_domains: string | null;
+}
+
+/** Access is the default for every app once Cloudflare is on; 0 is a deliberate "public". */
+export function appUsesAccess(app: Pick<AccessApp, "cf_access">): boolean {
+  return app.cf_access !== 0;
+}
+
+/**
+ * The Access application of one app: its generated host and its custom
+ * domain, as destinations, but only those inside this instance's domains. Named
+ * after the first such host, so the name says which instance owns it.
+ */
+export function appAccessSpec(app: AccessApp, domains: CfDomain[], inherited: AccessPolicyInput): CfAccessSpec | null {
+  if (!appUsesAccess(app)) return null;
+  const hosts = [app.domain, app.custom_domain]
+    .filter((h): h is string => !!h)
+    .map((h) => h.toLowerCase())
+    .filter((h) => !!domainForHost(h, domains));
+  if (hosts.length === 0) return null;
+  const own = parseEmailDomains(app.cf_access_domains ?? "");
+  return {
+    name: accessName(hosts[0]!),
+    destinations: hosts,
+    decision: "allow",
+    emailDomains: own.length > 0 ? own : inherited.emailDomains,
+    allowedIdps: inherited.allowedIdps,
+  };
+}
+
+/** The name an app's Access application has, if it has one. */
+export function appAccessName(app: AccessApp, domains: CfDomain[]): string | null {
+  return appAccessSpec(app, domains, { emailDomains: [], allowedIdps: [] })?.name ?? null;
 }

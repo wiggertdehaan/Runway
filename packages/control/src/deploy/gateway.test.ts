@@ -299,7 +299,7 @@ describe("dashboard route keeps Traefik's own endpoints off the public address (
   it("denies /auth/verify and /maintenance on the dashboard host, with a higher priority", () => {
     const r = doc.http.routers["control-internal"];
     expect(r.rule).toBe(
-      "Host(`runway.example.com`) && (Path(`/auth/verify`) || Path(`/maintenance`) || PathPrefix(`/auth/basic/`))"
+      "Host(`runway.example.com`) && (Path(`/auth/verify`) || Path(`/maintenance`) || PathPrefix(`/auth/basic/`) || PathPrefix(`/auth/cf-access/`))"
     );
     expect(r.priority).toBeGreaterThan(1000);
     expect(r.middlewares).toEqual(["control-internal-deny"]);

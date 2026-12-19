@@ -356,6 +356,13 @@ export function migrate() {
       `ALTER TABLE apps ADD COLUMN scan_floor_exempt INTEGER NOT NULL DEFAULT 0`
     );
   }
+  // Optional Cloudflare Access per app. Nullable and unused while Cloudflare is off.
+  if (!appCols.some((c) => c.name === "cf_access")) {
+    db.exec(`ALTER TABLE apps ADD COLUMN cf_access INTEGER`);
+  }
+  if (!appCols.some((c) => c.name === "cf_access_domains")) {
+    db.exec(`ALTER TABLE apps ADD COLUMN cf_access_domains TEXT`);
+  }
   if (!appCols.some((c) => c.name === "sso_enabled")) {
     db.exec(
       `ALTER TABLE apps ADD COLUMN sso_enabled INTEGER NOT NULL DEFAULT 0`

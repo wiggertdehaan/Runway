@@ -34,6 +34,9 @@ export const USER_TOKEN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   "/api/v1/app/rebuild",
   "/api/v1/app/rescan",
   "/api/v1/app/rotate-key",
+  "/api/v1/cloudflare",
+  "/api/v1/cloudflare/domains/:name",
+  "/api/v1/cloudflare/sync",
 ]);
 
 /** Is this a route about one app (so a user token must say which)? */

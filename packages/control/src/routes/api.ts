@@ -39,7 +39,7 @@ import { mayRebuild, mayRescan, rebuildBlockedReason, rescanBlockedReason } from
 import { RebuildBusyError, startRebuildRun } from "../deploy/rebuild.js";
 import { rescanApp } from "../deploy/periodic-scanner.js";
 import { endRescan, tryBeginRescan } from "../deploy/rescan-guard.js";
-import { getSetting, getMaxUploadBytes, slugify } from "../db/settings.js";
+import { getSetting, setSetting, getMaxUploadBytes, slugify } from "../db/settings.js";
 import {
   deployApp,
   getAppLogs,
@@ -61,6 +61,12 @@ import { inspectTarFile, tarLimits, UnsafeTarError } from "../deploy/safe-tar.js
 import { THRESHOLDS, isValidThreshold, effectiveThreshold, type Threshold } from "../deploy/scan.js";
 import { getDeploy, getLatestDeployWithScan, getLatestDeploys, parseBaseImages } from "../db/deploys.js";
 import { appBasicAuth, buildHtpasswd, writeAppRoute } from "../deploy/gateway.js";
+import { appUsesAccess } from "../cloudflare/access.js";
+import { getCloudflaredDocker } from "../cloudflare/cloudflared.js";
+import { cloudflareApiForInstance, getCfConfig, isCfEnabled, parseEmailDomains } from "../cloudflare/config.js";
+import { addCfDomain, listCfDomains, parseRoles, removeCfDomain } from "../cloudflare/domains.js";
+import { reconcileInstance } from "../cloudflare/reconcile.js";
+import { getTunnelId } from "../cloudflare/tunnel.js";
 import { appContainerName } from "../deploy/index.js";
 import { getEnvVars, setEnvVars, deleteEnvVar } from "../db/env.js";
 import { notifyDeployFailure } from "../util/webhook.js";
@@ -933,6 +939,124 @@ apiRoutes.put("/app/sso", async (c) => {
     sso_enabled: !!updated.sso_enabled,
     allowed_emails: getAppAllowedEmails(updated.id),
   });
+});
+
+// ── Cloudflare (optional) ───────────────────────────────
+// Per app: Access on (default once Cloudflare is on) or public. Making an app
+// public needs an administrator's user token, never an app key.
+function accessView(app: App) {
+  return {
+    app_id: app.id,
+    cloudflare_enabled: isCfEnabled(),
+    access: appUsesAccess(app),
+    allowed_email_domains: parseEmailDomains(app.cf_access_domains ?? ""),
+  };
+}
+
+apiRoutes.get("/app/access", (c) => c.json(accessView(c.get("app"))));
+
+apiRoutes.put("/app/access", async (c) => {
+  const app = c.get("app");
+  if (!isCfEnabled()) return c.json({ error: "Cloudflare is not switched on for this Runway." }, 409);
+  const body = await jsonBody(c);
+  if (!body || typeof body !== "object") return c.json({ error: "Invalid JSON body" }, 400);
+  const actor = c.get("actor");
+  const enabled = body.enabled !== undefined ? !!body.enabled : appUsesAccess(app);
+  if (!enabled && !(actor.kind === "user-token" && actor.role === "admin")) {
+    return c.json({ error: "Only an administrator (user token) can make an app public." }, 403);
+  }
+  let domains = parseEmailDomains(app.cf_access_domains ?? "");
+  if (body.allowed_email_domains !== undefined) {
+    if (!Array.isArray(body.allowed_email_domains) || body.allowed_email_domains.some((d: unknown) => typeof d !== "string")) {
+      return c.json({ error: "allowed_email_domains must be a list of e-mail domains." }, 400);
+    }
+    domains = parseEmailDomains(body.allowed_email_domains.join(","));
+    if (domains.length !== body.allowed_email_domains.length) return c.json({ error: "Invalid e-mail domain in allowed_email_domains." }, 400);
+  }
+  const updated = updateApp(app.id, { cf_access: enabled ? 1 : 0, cf_access_domains: domains.join(",") || null });
+  if (!updated) return c.json({ error: "App not found" }, 404);
+  if (updated.domain) {
+    await writeAppRoute({
+      appId: updated.id,
+      containerName: appContainerName(updated.id),
+      domain: updated.domain,
+      customDomain: updated.custom_domain,
+      port: updated.port,
+      basicAuth: appBasicAuth(updated),
+      ssoEnabled: !!updated.sso_enabled,
+    });
+  }
+  return c.json(accessView(updated));
+});
+
+apiRoutes.get("/cloudflare", (c) =>
+  c.json({
+    enabled: isCfEnabled(),
+    tunnel_id: getTunnelId() ?? null,
+    domains: listCfDomains().map((d) => ({ name: d.name, roles: d.roles })),
+    allowed_email_domains: getCfConfig().allowedEmailDomains,
+  })
+);
+
+/** Add a zone (by name, as Cloudflare lists it) or change its roles. */
+apiRoutes.put("/cloudflare/domains/:name", async (c) => {
+  const api = cloudflareApiForInstance();
+  if (!api) return c.json({ error: "Cloudflare is not switched on for this Runway." }, 409);
+  const body = await jsonBody(c);
+  const roles = parseRoles(body?.roles);
+  if (roles.length === 0 || (Array.isArray(body?.roles) && roles.length !== body.roles.length)) {
+    return c.json({ error: "roles must be a non-empty list of: dashboard, apps, own." }, 400);
+  }
+  const name = c.req.param("name").toLowerCase();
+  let zone;
+  try {
+    zone = (await api.listZones()).find((z) => z.name === name);
+  } catch {
+    return c.json({ error: "Cloudflare did not answer." }, 502);
+  }
+  if (!zone) return c.json({ error: "That zone is not available to the Cloudflare token." }, 404);
+  addCfDomain(zone.id, zone.name, roles);
+  if (roles.includes("apps") && !getSetting("base_domain")) setSetting("base_domain", zone.name);
+  return c.json({ name: zone.name, roles });
+});
+
+apiRoutes.delete("/cloudflare/domains/:name", async (c) => {
+  if (!isCfEnabled()) return c.json({ error: "Cloudflare is not switched on for this Runway." }, 409);
+  const name = c.req.param("name").toLowerCase();
+  const d = listCfDomains().find((x) => x.name === name);
+  if (!d) return c.json({ error: "Domain not found." }, 404);
+  let removed = 0;
+  const api = cloudflareApiForInstance();
+  if (api) {
+    try {
+      for (const r of await api.listManagedCnames(d.zoneId)) {
+        await api.deleteRecord(d.zoneId, r.id);
+        removed++;
+      }
+    } catch {
+      /* forgotten anyway */
+    }
+  }
+  removeCfDomain(d.zoneId);
+  return c.json({ removed: name, dns_records_removed: removed });
+});
+
+apiRoutes.post("/cloudflare/sync", async (c) => {
+  if (!getTunnelId()) return c.json({ error: "Create the tunnel first (Domains page)." }, 409);
+  try {
+    const r = await reconcileInstance(await getCloudflaredDocker());
+    if (!r) return c.json({ error: "Cloudflare is not switched on for this Runway." }, 409);
+    return c.json({
+      hosts: r.hosts,
+      ingress: r.ingress,
+      tunnel: r.container,
+      dns: (r.dns?.actions ?? []).map((a) => ({ host: a.host, action: a.kind })),
+      access: r.access ? { created: r.access.created.length, updated: r.access.updated.length, deleted: r.access.deleted.length } : null,
+      errors: r.errors,
+    });
+  } catch {
+    return c.json({ error: "Sync failed." }, 502);
+  }
 });
 
 // ── Skill profile (suggestions, not a gate) ────────────

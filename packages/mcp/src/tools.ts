@@ -869,6 +869,64 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
   );
 
   tool(
+    "runway_get_app_access",
+    "Show whether the app sits behind Cloudflare Access (only on a Runway with Cloudflare switched on) and which e-mail domains may sign in.",
+    {},
+    async (client) => ({ content: [{ type: "text", text: JSON.stringify(await client.getAppAccess(), null, 2) }] })
+  );
+
+  tool(
+    "runway_set_app_access",
+    "Switch Cloudflare Access for the app and/or set its own list of allowed e-mail domains (replaces the list; an empty list means the server's default). " +
+      "Access is on by default once Cloudflare is on. Making an app PUBLIC (enabled=false) is a deliberate choice that needs an administrator's user token with the admin scope; an app key cannot do it.",
+    {
+      enabled: z.boolean().optional().describe("true = behind Access, false = public on purpose. Omit to keep."),
+      allowed_email_domains: z.array(z.string()).optional().describe('E-mail domains that may sign in, e.g. ["roamler.com"]. Omit to keep.'),
+    },
+    async (client, { enabled, allowed_email_domains }) => {
+      const r = await client.setAppAccess(enabled, allowed_email_domains);
+      return { content: [{ type: "text", text: r.access ? `Access is on (${r.allowed_email_domains.join(", ") || "server default domains"}).` : "Access is off: this app is public." }] };
+    }
+  );
+
+  tool(
+    "runway_cloudflare",
+    "Show the Cloudflare setup of a Runway server: whether it is on, the tunnel, and the managed domains with their roles (dashboard, apps, own). Needs a user token with the admin scope.",
+    {},
+    async (client) => ({ content: [{ type: "text", text: JSON.stringify(await client.getCloudflare(), null, 2) }] }),
+    { account: true }
+  );
+
+  tool(
+    "runway_cloudflare_domain",
+    "Add a Cloudflare zone as a managed domain or change its roles, or remove it. Roles: dashboard (the dashboard hostname lives here), apps (app subdomains are made here), own (custom domains of single apps). " +
+      "Removing a domain also removes the DNS records Runway made in it. Needs a user token with the admin scope. Run runway_cloudflare_sync afterwards to apply it.",
+    {
+      name: z.string().describe("The zone name, e.g. wsvdebreek.app."),
+      roles: z.array(z.enum(["dashboard", "apps", "own"])).optional().describe("The roles of the domain. Required unless remove is true."),
+      remove: z.boolean().optional().describe("true to stop managing this domain."),
+    },
+    async (client, { name, roles, remove }) => {
+      if (remove) {
+        const r = await client.removeCloudflareDomain(name);
+        return { content: [{ type: "text", text: `Removed ${r.removed} (${r.dns_records_removed} DNS record(s) deleted).` }] };
+      }
+      if (!roles || roles.length === 0) throw new Error("Give at least one role, or set remove to true.");
+      const r = await client.setCloudflareDomain(name, roles);
+      return { content: [{ type: "text", text: `${r.name}: ${r.roles.join(", ")}.` }] };
+    },
+    { account: true }
+  );
+
+  tool(
+    "runway_cloudflare_sync",
+    "Bring Cloudflare in line with the apps now: tunnel routes, DNS records, Access applications and the connector. Safe to repeat. Needs a user token with the admin scope.",
+    {},
+    async (client) => ({ content: [{ type: "text", text: JSON.stringify(await client.syncCloudflare(), null, 2) }] }),
+    { account: true }
+  );
+
+  tool(
     "runway_list_deploys",
     "List recent deploys of the Runway app (most recent first). Each entry has id, image_tag, status, scan summary, created_at, is_current, and has_source (whether that deploy's source tarball is still retained and can be fetched with runway_pull deploy=<id>). Use the id with runway_rollback to restore any successful historical deploy.",
     {
