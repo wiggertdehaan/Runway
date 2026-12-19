@@ -44,7 +44,7 @@ describe("normalizers", () => {
 describe("default state", () => {
   it("is off, with nothing configured", () => {
     expect(isCfEnabled()).toBe(false);
-    expect(getCfConfig()).toEqual({ enabled: false, accountId: "", teamDomain: "", allowedEmailDomains: [], hasToken: false, originLocked: false });
+    expect(getCfConfig()).toEqual({ enabled: false, accountId: "", teamDomain: "", allowedEmailDomains: [], allowedIdps: [], hasToken: false, originLocked: false });
     expect(cloudflareApiForInstance()).toBeNull();
   });
 });

@@ -326,3 +326,12 @@ describe("dashboard route keeps Traefik's own endpoints off the public address (
     }
   });
 });
+
+describe("SSO forwardAuth does not trust a forwarded host (proxy-header review)", () => {
+  it("Traefik fills X-Forwarded-Host itself, so a forged header cannot pick another app", () => {
+    const doc = buildAppRouteDoc({ appId: "abc123", containerName: "c", domain: "a.example.com", port: 3000, ssoEnabled: true }) as any;
+    const fa = doc.http.middlewares["app-abc123-forwardauth"].forwardAuth;
+    expect(fa.address).toBe("http://control:3000/auth/verify");
+    expect(fa.trustForwardHeader).toBe(false);
+  });
+});

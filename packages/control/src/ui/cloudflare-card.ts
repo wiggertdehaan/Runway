@@ -18,6 +18,7 @@ export const CF_ERROR_TEXT: Record<string, string> = {
   cf_team_domain: "The team domain looks like yourteam.cloudflareaccess.com.",
   cf_email_domains: "Add at least one valid e-mail domain, like roamler.com.",
   cf_token_missing: "Cloudflare needs an API token before it can be switched on.",
+  cf_idps: "Identity provider ids are UUIDs, as shown in Cloudflare under Settings, Authentication.",
   cf_token_bad: "That does not look like a Cloudflare API token.",
 };
 
@@ -48,6 +49,7 @@ export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | nul
         <input type="text" name="account_id" value="${esc(cfg.accountId)}" placeholder="Account id (32 characters)" />
         <input type="text" name="team_domain" value="${esc(cfg.teamDomain)}" placeholder="Access team domain, e.g. yourteam.cloudflareaccess.com" />
         <textarea name="email_domains" rows="2" placeholder="Allowed e-mail domains, e.g. roamler.com, wsvdebreek.nl">${esc(cfg.allowedEmailDomains.join(", "))}</textarea>
+        <input type="text" name="idps" value="${esc(cfg.allowedIdps.join(", "))}" placeholder="Identity provider ids (optional; empty = all enabled, one-time PIN included)" />
         <label class="check"><input type="checkbox" name="origin_locked" value="1"${cfg.originLocked ? " checked" : ""} /> Ports 80/443 on this server are closed (then the visitor address from Cloudflare is trusted)</label>
       </div>
       <p class="hint" style="margin:0.5rem 0">Token rights: Zone DNS edit, Cloudflare Tunnel edit and Access apps and policies edit, for the zones and account you use.</p>

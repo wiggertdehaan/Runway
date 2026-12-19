@@ -193,6 +193,9 @@ services:
       # Only used when Cloudflare is switched on in Settings: the cloudflared
       # image Runway runs for the tunnel. Empty = the version Runway pins.
       - CLOUDFLARED_IMAGE=${CLOUDFLARED_IMAGE:-}
+      # Emergency brake for the same option: 0 stops the dashboard from requiring
+      # a Cloudflare Access login (use it if Access is misconfigured and locks you out).
+      - RUNWAY_CF_ENFORCE=${RUNWAY_CF_ENFORCE:-}
     security_opt:
       - no-new-privileges:true
     tmpfs:

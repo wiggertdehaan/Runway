@@ -14,6 +14,8 @@ export interface CfConfig {
   teamDomain: string;
   /** E-mail domains allowed through Access, e.g. ["roamler.com"]. */
   allowedEmailDomains: string[];
+  /** Identity providers (ids) offered by Access; empty = every provider enabled in Cloudflare, one-time PIN included. */
+  allowedIdps: string[];
   /** True once an API token is stored (the token itself is never shown). */
   hasToken: boolean;
   /** Admin says ports 80/443 are closed: only then is CF-Connecting-IP trusted on apps. */
@@ -34,6 +36,7 @@ export function getCfConfig(): CfConfig {
     accountId: getSetting("cf_account_id") ?? "",
     teamDomain: getSetting("cf_team_domain") ?? "",
     allowedEmailDomains: parseEmailDomains(getSetting("cf_allowed_email_domains") ?? ""),
+    allowedIdps: parseIdps(getSetting("cf_allowed_idps") ?? ""),
     hasToken: !!getCfToken(),
     originLocked: getSetting("cf_origin_locked") === "1",
   };
@@ -76,6 +79,18 @@ export function parseEmailDomains(input: string): string[] {
   return out;
 }
 
+const IDP_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Identity provider ids are UUIDs in Cloudflare. Invalid entries are dropped. */
+export function parseIdps(input: string): string[] {
+  const out: string[] = [];
+  for (const part of input.split(/[\s,;]+/)) {
+    const v = part.trim().toLowerCase();
+    if (IDP_ID.test(v) && !out.includes(v)) out.push(v);
+  }
+  return out;
+}
+
 const TEAM_DOMAIN = /^[a-z0-9-]+\.cloudflareaccess\.com$/;
 const ACCOUNT_ID = /^[a-f0-9]{32}$/;
 
@@ -98,11 +113,13 @@ export type CfSettingsInput = {
   teamDomain: string;
   emailDomains: string;
   originLocked: boolean;
+  /** Optional; empty keeps what is stored only when the field is absent (undefined). */
+  idps?: string;
 };
 
 export type CfSettingsResult =
   | { ok: true; changed: string[] }
-  | { ok: false; error: "account_id" | "team_domain" | "email_domains" | "token_missing" | "token_bad" };
+  | { ok: false; error: "account_id" | "team_domain" | "email_domains" | "token_missing" | "token_bad" | "idps" };
 
 /**
  * Validate and store the Cloudflare settings. Nothing is stored unless every
@@ -122,6 +139,13 @@ export function saveCfSettings(input: CfSettingsInput): CfSettingsResult {
   const typed = input.emailDomains.split(/[\s,;]+/).filter(Boolean);
   if (typed.length !== domains.length && typed.some((t) => !normalizeEmailDomain(t))) {
     return { ok: false, error: "email_domains" };
+  }
+  let idps: string | undefined;
+  if (input.idps !== undefined) {
+    const typedIdps = input.idps.split(/[\s,;]+/).filter(Boolean);
+    const parsedIdps = parseIdps(input.idps);
+    if (typedIdps.length !== parsedIdps.length) return { ok: false, error: "idps" };
+    idps = parsedIdps.join(",");
   }
   const token = input.token.trim();
   if (token && !/^[A-Za-z0-9_-]{20,200}$/.test(token)) return { ok: false, error: "token_bad" };
@@ -148,6 +172,7 @@ export function saveCfSettings(input: CfSettingsInput): CfSettingsResult {
   put("account_id", "cf_account_id", accountId, getSetting("cf_account_id"));
   put("team_domain", "cf_team_domain", teamDomain, getSetting("cf_team_domain"));
   put("allowed_email_domains", "cf_allowed_email_domains", domains.join(","), getSetting("cf_allowed_email_domains"));
+  if (idps !== undefined) put("allowed_idps", "cf_allowed_idps", idps, getSetting("cf_allowed_idps"));
   put("origin_locked", "cf_origin_locked", input.originLocked ? "1" : "", getSetting("cf_origin_locked"));
   return { ok: true, changed };
 }

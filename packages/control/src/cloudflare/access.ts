@@ -1,0 +1,121 @@
+import { createHash } from "node:crypto";
+import { db } from "../db/index.js";
+import { ACCESS_NAME_PREFIX, type CfAccessSpec, type CloudflareApi } from "./api.js";
+import { domainForHost, type CfDomain } from "./domains.js";
+
+/** Paths of the dashboard host that have their own token check and must not sit behind a browser login. */
+export const DASHBOARD_BYPASS_PATHS = ["/api/v1", "/mcp", "/llms.txt"] as const;
+
+export function accessName(host: string, suffix = ""): string {
+  return `${ACCESS_NAME_PREFIX}${host.toLowerCase()}${suffix}`;
+}
+
+export interface AccessPolicyInput {
+  emailDomains: string[];
+  allowedIdps: string[];
+}
+
+/**
+ * The Access applications of the dashboard: one that lets in the allowed
+ * e-mail domains, and one that leaves the token-guarded API paths (REST, MCP,
+ * llms.txt) alone. Access picks the most specific path, so the second wins on
+ * its paths. Those paths keep their own Bearer-token checks and rate limits.
+ */
+export function dashboardAccessSpecs(host: string, policy: AccessPolicyInput): CfAccessSpec[] {
+  const h = host.toLowerCase();
+  return [
+    { name: accessName(h), destinations: [h], decision: "allow", emailDomains: policy.emailDomains, allowedIdps: policy.allowedIdps },
+    { name: accessName(h, " (api)"), destinations: DASHBOARD_BYPASS_PATHS.map((p) => `${h}${p}`), decision: "bypass", emailDomains: [], allowedIdps: [] },
+  ];
+}
+
+export function specHash(spec: CfAccessSpec): string {
+  const norm = {
+    n: spec.name,
+    d: [...spec.destinations].sort(),
+    k: spec.decision,
+    e: [...spec.emailDomains].sort(),
+    i: [...spec.allowedIdps].sort(),
+  };
+  return createHash("sha256").update(JSON.stringify(norm)).digest("hex");
+}
+
+/**
+ * Does this instance own the application? An account can hold the Access
+ * applications of several Runways; each may only delete its own, and "own"
+ * means the hostname in the name sits inside one of this instance's domains.
+ */
+export function ownsAccessName(name: string, domains: CfDomain[]): boolean {
+  if (!name.startsWith(ACCESS_NAME_PREFIX)) return false;
+  const host = name.slice(ACCESS_NAME_PREFIX.length).split(" ")[0] ?? "";
+  return !!domainForHost(host, domains);
+}
+
+export function getAccessAud(name: string): string | undefined {
+  const r = db.prepare(`SELECT aud FROM cf_access_apps WHERE name = ?`).get(name) as { aud: string } | undefined;
+  return r?.aud;
+}
+
+function rows(): Map<string, { access_id: string; aud: string; spec_hash: string }> {
+  const all = db.prepare(`SELECT name, access_id, aud, spec_hash FROM cf_access_apps`).all() as Array<{ name: string; access_id: string; aud: string; spec_hash: string }>;
+  return new Map(all.map((r) => [r.name, r]));
+}
+
+export interface AccessSyncResult {
+  created: string[];
+  updated: string[];
+  deleted: string[];
+  failed: Array<{ name: string; message: string }>;
+}
+
+const msg = (err: unknown) => (err instanceof Error ? err.message : "Request failed.");
+
+/**
+ * Make the Access applications in Cloudflare match `desired`. Only
+ * applications named "runway: <host>" with a host in this instance's domains are ever deleted. An application is
+ * updated when its spec changed since the last sync or when it vanished from
+ * Cloudflare (then it is created again, and gets a new audience tag).
+ */
+export async function syncAccess(api: CloudflareApi, desired: CfAccessSpec[], domains: CfDomain[]): Promise<AccessSyncResult> {
+  const res: AccessSyncResult = { created: [], updated: [], deleted: [], failed: [] };
+  const remote = new Map((await api.listAccessApps()).map((a) => [a.name, a]));
+  const known = rows();
+  const upsert = db.prepare(
+    `INSERT INTO cf_access_apps (name, access_id, aud, spec_hash) VALUES (?, ?, ?, ?)
+     ON CONFLICT(name) DO UPDATE SET access_id = excluded.access_id, aud = excluded.aud, spec_hash = excluded.spec_hash`
+  );
+  const wanted = new Set<string>();
+  for (const spec of desired) {
+    wanted.add(spec.name);
+    const hash = specHash(spec);
+    const r = remote.get(spec.name);
+    const k = known.get(spec.name);
+    try {
+      if (!r) {
+        const a = await api.createAccessApp(spec);
+        upsert.run(spec.name, a.id, a.aud, hash);
+        res.created.push(spec.name);
+      } else if (!k || k.spec_hash !== hash || k.access_id !== r.id) {
+        const a = await api.updateAccessApp(r.id, spec);
+        upsert.run(spec.name, a.id, a.aud, hash);
+        res.updated.push(spec.name);
+      } else if (k.aud !== r.aud) {
+        upsert.run(spec.name, r.id, r.aud, hash);
+      }
+    } catch (err) {
+      res.failed.push({ name: spec.name, message: msg(err) });
+    }
+  }
+  // Runway's own applications that are no longer wanted (an app switched off or deleted).
+  for (const r of remote.values()) {
+    if (wanted.has(r.name) || !ownsAccessName(r.name, domains)) continue;
+    try {
+      await api.deleteAccessApp(r.id);
+      db.prepare(`DELETE FROM cf_access_apps WHERE name = ?`).run(r.name);
+      res.deleted.push(r.name);
+    } catch (err) {
+      res.failed.push({ name: r.name, message: msg(err) });
+    }
+  }
+  return res;
+}
