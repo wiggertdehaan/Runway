@@ -63,7 +63,7 @@ import {
   parseSkillSource,
   sourceUrl,
 } from "../skills/registry.js";
-import yaml from "js-yaml";
+import * as yaml from "js-yaml";
 import { getAppStats, getAppStatsBulk, type AppStats } from "../deploy/stats.js";
 import { formatActivity, formatBytes, formatRelative, type ActivityTone } from "../util/format.js";
 import { getBucketsBulk } from "../db/activity.js";
