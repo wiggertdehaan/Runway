@@ -1,6 +1,6 @@
 import { mkdir, writeFile, unlink, access } from "node:fs/promises";
 import { join } from "node:path";
-import yaml from "js-yaml";
+import * as yaml from "js-yaml";
 import bcrypt from "bcryptjs";
 import type { App } from "../db/apps.js";
 import { BASIC_AUTH_FLOOD_GUARD, proxyDepthFromEnv } from "../util/basic-auth.js";

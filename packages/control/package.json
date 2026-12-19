@@ -1,6 +1,6 @@
 {
   "name": "@runway/control",
-  "version": "0.55.1",
+  "version": "0.62.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,24 +14,23 @@
     "@hono/node-server": "^2.1.11",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "bcryptjs": "^3.0.3",
-    "dockerode": "^4.0.4",
-    "hono": "^4.13.16",
+    "dockerode": "^5.0.1",
+    "hono": "^5.0.3",
     "htmx.org": "2.0.11",
-    "js-yaml": "^4.3.2",
-    "nanoid": "^5.1.16",
+    "js-yaml": "^5.6.0",
+    "nanoid": "^6.0.2",
     "qrcode": "^1.5.4",
     "tar": "^8.1.7",
     "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/dockerode": "^4.0.1",
-    "@types/js-yaml": "^4.0.9",
-    "@types/node": "^25.9.3",
+    "@types/node": "^26.6.12",
     "@types/qrcode": "^1.5.5",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.23.15",
-    "typescript": "^6.0.3",
+    "typescript": "^7.0.2",
     "vite": "^8.1.6",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   }
 }

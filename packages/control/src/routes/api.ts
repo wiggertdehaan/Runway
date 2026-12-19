@@ -102,6 +102,16 @@ import {
   validateCustomDomain,
 } from "../util/domain.js";
 
+/**
+ * The request's JSON body, or null when it is missing or not JSON. Hono 5
+ * types c.req.json() as unknown (Hono 4: any); every handler below checks the
+ * shape it needs, so this keeps the loose type in one place.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function jsonBody(c: Context<ApiEnv>): Promise<any> {
+  return c.req.json().catch(() => null);
+}
+
 export const apiRoutes = new Hono<ApiEnv>();
 
 apiRoutes.use("/*", apiAuth);
@@ -183,7 +193,7 @@ apiRoutes.get("/app", (c) => {
  */
 apiRoutes.post("/app/configure", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
 
   if (!body || typeof body !== "object") {
     return c.json({ error: "Invalid JSON body" }, 400);
@@ -279,7 +289,7 @@ apiRoutes.post("/app/configure", async (c) => {
 
 apiRoutes.put("/app/scan-threshold", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
   if (!body || !isValidThreshold(body.threshold)) {
     return c.json(
       {
@@ -577,7 +587,7 @@ apiRoutes.get("/app/env", (c) => {
 
 apiRoutes.put("/app/env", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
 
   if (!body || typeof body !== "object" || typeof body.env !== "object") {
     return c.json({ error: 'Expected JSON body with "env" object' }, 400);
@@ -629,7 +639,7 @@ apiRoutes.get("/app/volumes", (c) => {
 
 apiRoutes.put("/app/volumes", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
 
   if (!body || !Array.isArray(body.mount_paths)) {
     return c.json(
@@ -673,7 +683,7 @@ apiRoutes.delete("/app/volumes/:path{.+}", (c) => {
 // ── Custom domain ───────────────────────────────────────
 apiRoutes.put("/app/domain", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
 
   if (!body || typeof body !== "object") {
     return c.json({ error: "Invalid JSON body" }, 400);
@@ -724,7 +734,7 @@ apiRoutes.put("/app/domain", async (c) => {
 // ── Basic auth ──────────────────────────────────────────
 apiRoutes.put("/app/basic-auth", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
 
   if (!body || typeof body !== "object") {
     return c.json({ error: "Invalid JSON body" }, 400);
@@ -805,7 +815,7 @@ apiRoutes.put("/app/basic-auth", async (c) => {
 // other settings (apiAuthorize: deploy scope, owner or admin). null or "" clears.
 apiRoutes.put("/app/description", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
   if (!body || typeof body !== "object" || !("description" in body)) {
     return c.json({ error: 'Body must be {"description": "..."} (or null to clear)' }, 400);
   }
@@ -832,7 +842,7 @@ apiRoutes.post("/app/restart", async (c) => lifecycleJson(c, await restartApp(c.
  * must carry `confirm` equal to the app's exact name. There is no purge here.
  */
 apiRoutes.delete("/app", async (c) => {
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
   const r = await trashApp(c.get("app").id, body && typeof body === "object" ? (body as { confirm?: unknown }).confirm : undefined);
   if (!r.ok) return c.json({ error: r.message, code: r.code }, failureStatus(r.code));
   return c.json({
@@ -844,7 +854,7 @@ apiRoutes.delete("/app", async (c) => {
 // ── Health check ────────────────────────────────────────
 apiRoutes.put("/app/healthcheck", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
 
   if (!body || typeof body !== "object") {
     return c.json({ error: "Invalid JSON body" }, 400);
@@ -880,7 +890,7 @@ apiRoutes.get("/app/sso", (c) => {
 
 apiRoutes.put("/app/sso", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
   if (!body || typeof body !== "object") {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
@@ -936,7 +946,7 @@ apiRoutes.get("/app/skills", (c) => {
 
 apiRoutes.put("/app/skills", async (c) => {
   const app = c.get("app");
-  const body = await c.req.json().catch(() => null);
+  const body = await jsonBody(c);
   if (!body || typeof body !== "object") {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
@@ -958,7 +968,7 @@ apiRoutes.post("/app/rollback", async (c) => {
   let targetDeployId: number | undefined;
   // Body is optional: omitted = previous successful deploy.
   if (c.req.header("content-length")) {
-    const body = await c.req.json().catch(() => null);
+    const body = await jsonBody(c);
     if (body && body.deploy_id !== undefined) {
       const id = Number(body.deploy_id);
       if (!Number.isInteger(id) || id <= 0) {
