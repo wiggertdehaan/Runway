@@ -6,6 +6,7 @@
  * 404 for it (middleware/internal-routes.ts and the gateway's control-internal
  * router), and anything unexpected is a "no".
  */
+import { cloudflareVisitorIp } from "../middleware/rate-limit.js";
 import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { Hono } from "hono";
@@ -52,7 +53,7 @@ basicGateRoutes.get("/auth/basic/:appId", async (c) => {
       app: { id: app.id, htpasswd: app.basic_auth_htpasswd },
       authorization: c.req.header("authorization"),
       cookie: c.req.header("cookie"),
-      ip: visitorIp(c.req.header("x-forwarded-for"), proxyDepthFromEnv()),
+      ip: cloudflareVisitorIp(c) ?? visitorIp(c.req.header("x-forwarded-for"), proxyDepthFromEnv()),
     });
     switch (result.action) {
       case "allow":

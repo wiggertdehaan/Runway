@@ -31,6 +31,28 @@ export interface CfIngressRule {
   originRequest?: Record<string, unknown>;
 }
 
+/** What Runway wants an Access application to be. */
+export interface CfAccessSpec {
+  /** Unique, starts with ACCESS_NAME_PREFIX: how Runway recognises its own. */
+  name: string;
+  /** Hostnames and host+path destinations, e.g. "runway.x.app" or "runway.x.app/api/v1". */
+  destinations: string[];
+  decision: "allow" | "bypass";
+  /** For allow: who may in. Ignored for bypass (everyone). */
+  emailDomains: string[];
+  /** Identity providers (ids) offered at login. Empty = all that are enabled. */
+  allowedIdps: string[];
+}
+
+export interface CfAccessApp {
+  id: string;
+  name: string;
+  /** The audience tag the JWT of this application carries. */
+  aud: string;
+}
+
+export const ACCESS_NAME_PREFIX = "runway: ";
+
 export interface CfTunnel {
   id: string;
   name: string;
@@ -55,6 +77,11 @@ export interface CloudflareApi {
   createTunnel(name: string): Promise<CfTunnel>;
   /** The run token cloudflared needs. A secret: store it like one. */
   getTunnelToken(tunnelId: string): Promise<string>;
+  /** Access applications whose name starts with ACCESS_NAME_PREFIX. */
+  listAccessApps(): Promise<CfAccessApp[]>;
+  createAccessApp(spec: CfAccessSpec): Promise<CfAccessApp>;
+  updateAccessApp(id: string, spec: CfAccessSpec): Promise<CfAccessApp>;
+  deleteAccessApp(id: string): Promise<void>;
   /** Replace the ingress rules of a remotely-managed tunnel. */
   putTunnelIngress(tunnelId: string, ingress: CfIngressRule[]): Promise<void>;
 }
@@ -62,6 +89,29 @@ export interface CloudflareApi {
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
 const BASE = "https://api.cloudflare.com/client/v4";
+
+/** Request body for an Access application with one inline policy. */
+export function accessBody(spec: CfAccessSpec): Record<string, unknown> {
+  const allow = spec.decision === "allow";
+  return {
+    name: spec.name,
+    type: "self_hosted",
+    destinations: spec.destinations.map((uri) => ({ type: "public", uri })),
+    session_duration: "24h",
+    app_launcher_visible: false,
+    ...(allow && spec.allowedIdps.length > 0
+      ? { allowed_idps: spec.allowedIdps, auto_redirect_to_identity: spec.allowedIdps.length === 1 }
+      : {}),
+    policies: [
+      {
+        name: allow ? "Runway: allowed e-mail domains" : "Runway: no login (own token check)",
+        decision: allow ? "allow" : "bypass",
+        precedence: 1,
+        include: allow ? spec.emailDomains.map((domain) => ({ email_domain: { domain } })) : [{ everyone: {} }],
+      },
+    ],
+  };
+}
 
 export class CloudflareError extends Error {
   constructor(message: string, readonly status?: number) {
@@ -185,6 +235,27 @@ export function createCloudflareApi(
         method: "PUT",
         body: JSON.stringify({ config: { ingress } }),
       });
+    },
+    async listAccessApps() {
+      const out: CfAccessApp[] = [];
+      for (let page = 1; page <= 50; page++) {
+        const q = new URLSearchParams({ per_page: "100", page: String(page) });
+        const r = await call<Array<{ id: string; name: string; aud: string }>>(`/accounts/${acct()}/access/apps?${q}`);
+        for (const a of r.result) if (a.name?.startsWith(ACCESS_NAME_PREFIX)) out.push({ id: a.id, name: a.name, aud: a.aud });
+        if (!r.result_info || page >= r.result_info.total_pages) break;
+      }
+      return out;
+    },
+    async createAccessApp(spec) {
+      const r = await call<{ id: string; name: string; aud: string }>(`/accounts/${acct()}/access/apps`, { method: "POST", body: JSON.stringify(accessBody(spec)) });
+      return { id: r.result.id, name: r.result.name, aud: r.result.aud };
+    },
+    async updateAccessApp(id, spec) {
+      const r = await call<{ id: string; name: string; aud: string }>(`/accounts/${acct()}/access/apps/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(accessBody(spec)) });
+      return { id: r.result.id, name: r.result.name, aud: r.result.aud };
+    },
+    async deleteAccessApp(id) {
+      await call(`/accounts/${acct()}/access/apps/${encodeURIComponent(id)}`, { method: "DELETE" });
     },
   };
 }

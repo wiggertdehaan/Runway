@@ -36,6 +36,7 @@ export type SettingKey =
   | "cf_team_domain"
   | "cf_allowed_email_domains"
   | "cf_origin_locked"
+  | "cf_allowed_idps"
   | "cf_tunnel_id"
   | "cf_tunnel_token";
 

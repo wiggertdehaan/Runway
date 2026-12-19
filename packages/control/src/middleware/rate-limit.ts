@@ -1,6 +1,9 @@
 import type { Context, Next } from "hono";
 import { db } from "../db/index.js";
 import { isIP } from "node:net";
+import { visitorIp } from "../auth/basic-gate.js";
+import { proxyDepthFromEnv } from "../util/basic-auth.js";
+import { getCfConfig, isCfEnabled } from "../cloudflare/config.js";
 import { logDeniedAudit } from "../db/audit.js";
 
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -52,14 +55,30 @@ function init() {
  */
 export function getClientIp(c: Context): string {
   const remote = getSocketRemoteAddress(c);
+  // Optional (Cloudflare on): the visitor address Cloudflare saw, but only for a
+  // request that provably came through Cloudflare. Otherwise a client could
+  // choose its own address with a header.
+  const cf = cloudflareVisitorIp(c);
+  if (cf) return cf;
   if (remote && isTrustedProxy(remote)) {
+    // NOT the leftmost entry: that is whatever the client wrote. Count from the
+    // right, past the proxies we know about (RUNWAY_PROXY_DEPTH); with none
+    // that is the address Traefik itself saw.
     const forwarded = c.req.header("x-forwarded-for");
     if (forwarded) {
-      const first = forwarded.split(",")[0]!.trim();
-      if (first) return first;
+      const ip = visitorIp(forwarded, proxyDepthFromEnv());
+      if (ip !== "unknown") return ip;
     }
   }
   return remote ?? "unknown";
+}
+
+export function cloudflareVisitorIp(c: Context): string | null {
+  if (!isCfEnabled()) return null;
+  const header = c.req.header("cf-connecting-ip")?.trim();
+  if (!header || !isIP(header)) return null;
+  const verified = (c as Context & { get: (k: string) => unknown }).get("cfVerified") === true;
+  return verified || getCfConfig().originLocked ? header : null;
 }
 
 function getSocketRemoteAddress(c: Context): string | null {
