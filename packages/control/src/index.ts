@@ -31,6 +31,9 @@ import { loadBuiltinSkills } from "./skills/builtin-loader.js";
 import { setupTokenAnnouncement } from "./auth/setup-token.js";
 import { cleanupStaleUploads } from "./deploy/upload.js";
 import { docker } from "./deploy/docker.js";
+import { startCloudflareReconciler } from "./cloudflare/reconcile.js";
+import { dockerodeCloudflared } from "./cloudflare/cloudflared.js";
+import type Docker from "dockerode";
 import { startGatewayNetworkReconciler, type NetworkDocker } from "./deploy/networks.js";
 
 migrate();
@@ -150,6 +153,12 @@ try {
 startGatewayNetworkReconciler({
   docker: docker as unknown as NetworkDocker,
   appIds: () => new Set(listAllApps().map((a) => a.id)),
+  log: (m) => console.log(m),
+});
+
+// Optional Cloudflare tunnel: does nothing at all unless it is switched on in Settings.
+startCloudflareReconciler({
+  docker: dockerodeCloudflared(docker as unknown as Docker),
   log: (m) => console.log(m),
 });
 

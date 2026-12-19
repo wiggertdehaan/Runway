@@ -25,6 +25,12 @@ export interface CfDnsRecord {
 /** Marks DNS records Runway made, so it never touches or deletes anyone else's. */
 export const DNS_COMMENT = "runway-managed";
 
+export interface CfIngressRule {
+  hostname?: string;
+  service: string;
+  originRequest?: Record<string, unknown>;
+}
+
 export interface CfTunnel {
   id: string;
   name: string;
@@ -49,6 +55,8 @@ export interface CloudflareApi {
   createTunnel(name: string): Promise<CfTunnel>;
   /** The run token cloudflared needs. A secret: store it like one. */
   getTunnelToken(tunnelId: string): Promise<string>;
+  /** Replace the ingress rules of a remotely-managed tunnel. */
+  putTunnelIngress(tunnelId: string, ingress: CfIngressRule[]): Promise<void>;
 }
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -171,6 +179,12 @@ export function createCloudflareApi(
     async getTunnelToken(tunnelId) {
       const r = await call<string>(`/accounts/${acct()}/cfd_tunnel/${encodeURIComponent(tunnelId)}/token`);
       return r.result;
+    },
+    async putTunnelIngress(tunnelId, ingress) {
+      await call(`/accounts/${acct()}/cfd_tunnel/${encodeURIComponent(tunnelId)}/configurations`, {
+        method: "PUT",
+        body: JSON.stringify({ config: { ingress } }),
+      });
     },
   };
 }

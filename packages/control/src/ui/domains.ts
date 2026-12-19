@@ -29,6 +29,7 @@ export const DOMAIN_ERRORS: Record<string, string> = {
   cf_off: "Switch Cloudflare on in Settings first.",
   cf_api: "Cloudflare did not answer or refused the request. Check the token in Settings.",
   tunnel: "Create the tunnel first.",
+  sync_partial: "Not everything could be synced. Check the Runway log for the steps that failed.",
 };
 
 function roleBoxes(selected: DomainRole[], prefix = ""): string {
@@ -50,6 +51,8 @@ export function renderDomainsPage(input: {
   domains: CfDomain[];
   available: CfZone[];
   tunnelId?: string;
+  /** cloudflared container: running, not running, or null when unknown. */
+  tunnelRunning?: boolean | null;
   actions: DnsAction[];
   flash?: { saved?: boolean; error?: string | null; sync?: string | null; apiError?: string | null };
 }): string {
@@ -89,7 +92,7 @@ export function renderDomainsPage(input: {
       <h2>Tunnel</h2>
       ${
         input.tunnelId
-          ? `<p class="hint">Tunnel ready (<code>${esc(input.tunnelId)}</code>). DNS records point at it.</p>`
+          ? `<p class="hint">Tunnel ready (<code>${esc(input.tunnelId)}</code>). DNS records point at it. The connector (cloudflared) is ${input.tunnelRunning === true ? "<strong>running</strong>" : input.tunnelRunning === false ? "<strong>not running</strong>; sync to start it" : "in an unknown state"}.</p>`
           : `<p class="hint" style="margin:0.5rem 0 1rem">DNS records need a tunnel in your Cloudflare account. Runway creates one for this instance.</p>
              <form method="POST" action="/domains/tunnel"><button type="submit" style="width:auto">Create tunnel</button></form>`
       }
@@ -121,7 +124,7 @@ export function renderDomainsPage(input: {
           : input.actions.length === 0
             ? '<p class="hint">Nothing to do: no hostname falls inside a managed domain with a matching role.</p>'
             : `<table><thead><tr><th>Hostname</th><th>Status</th></tr></thead><tbody>${plan}</tbody></table>
-               ${pending > 0 ? `<form method="POST" action="/domains/sync" style="margin-top:0.75rem"><button type="submit" style="width:auto">Sync DNS now (${pending})</button></form>` : ""}`
+               ${`<form method="POST" action="/domains/sync" style="margin-top:0.75rem"><button type="submit" style="width:auto">${pending > 0 ? `Sync now (${pending})` : "Sync again"}</button></form>`}`
       }
     </div>`;
 }

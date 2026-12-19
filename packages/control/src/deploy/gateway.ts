@@ -5,6 +5,7 @@ import bcrypt from "bcryptjs";
 import type { App } from "../db/apps.js";
 import { BASIC_AUTH_FLOOD_GUARD, proxyDepthFromEnv } from "../util/basic-auth.js";
 import { TRUSTED_COOKIE_NAME } from "../auth/basic-gate.js";
+import { routesChanged } from "../cloudflare/trigger.js";
 
 const GATEWAY_CONFIG_DIR =
   process.env.GATEWAY_CONFIG_DIR || "/gateway-config";
@@ -234,6 +235,7 @@ export async function writeAppRoute(cfg: AppRouteConfig): Promise<void> {
   await mkdir(GATEWAY_CONFIG_DIR, { recursive: true });
   const path = join(GATEWAY_CONFIG_DIR, `${cfg.appId}.yml`);
   await writeFile(path, yaml.dump(buildAppRouteDoc(cfg)), "utf8");
+  routesChanged();
 }
 
 /** True when the app already has a route file in the gateway config. */
@@ -253,6 +255,7 @@ export async function deleteAppRoute(appId: string): Promise<void> {
   } catch (err: any) {
     if (err.code !== "ENOENT") throw err;
   }
+  routesChanged();
 }
 
 export interface MaintenanceRouteConfig {
@@ -310,4 +313,5 @@ export async function writeMaintenanceRoute(
   await mkdir(GATEWAY_CONFIG_DIR, { recursive: true });
   const path = join(GATEWAY_CONFIG_DIR, `${cfg.appId}.yml`);
   await writeFile(path, yaml.dump(buildMaintenanceRouteDoc(cfg)), "utf8");
+  routesChanged();
 }
