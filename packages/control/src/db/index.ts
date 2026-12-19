@@ -1,5 +1,6 @@
 import { ensureEventsTables } from "./events-schema.js";
 import { ensureHostTables } from "../host/schema.js";
+import { ensureCloudflareTables } from "../cloudflare/schema.js";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { ensureUniqueDomainIndexes } from "./domain-index.js";
@@ -623,6 +624,7 @@ export function migrate() {
   ensureUserTokensTable(db);
   ensureEventsTables(db);
   ensureHostTables(db);
+  ensureCloudflareTables(db);
 
   // S02: until now the session cookie was set on `.{base_domain}`, so every
   // deployed app received a valid dashboard session. Those tokens are

@@ -252,7 +252,11 @@ import {
 } from "../instance/identity.js";
 import { identityErrorFromQuery, renderInstanceCard, renderMark } from "../ui/instance-card.js";
 import { cfErrorFromQuery, renderCloudflareCard } from "../ui/cloudflare-card.js";
-import { cloudflareApiFor, getCfConfig, saveCfSettings } from "../cloudflare/config.js";
+import { DOMAIN_ERRORS, renderDomainsPage } from "../ui/domains.js";
+import { addCfDomain, getCfDomain, listCfDomains, parseRoles, removeCfDomain, setCfDomainRoles } from "../cloudflare/domains.js";
+import { desiredHosts, syncDns } from "../cloudflare/dns.js";
+import { ensureTunnel, getTunnelId } from "../cloudflare/tunnel.js";
+import { cloudflareApiFor, cloudflareApiForInstance, getCfConfig, isCfEnabled, saveCfSettings } from "../cloudflare/config.js";
 import { requestHost } from "../middleware/internal-routes.js";
 import { csrfField, injectCsrfFields } from "../middleware/csrf.js";
 import { cleanDescription } from "../util/description.js";
@@ -361,6 +365,7 @@ function layout(
         link("/health", "Health", '<path d="M3 12h4l3-8 4 16 3-8h4"/>'),
         link("/users", "Users", '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-3.5 3.2-5.5 6.5-5.5s6 2 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.8c2 .6 3.3 2.4 3.5 5.2"/>'),
         link("/skills", "Skills", '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>'),
+        ...(isCfEnabled() ? [link("/domains", "Domains", '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>')] : []),
         link("/settings", "Settings", '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
       ].join("")
     : "";
@@ -854,6 +859,10 @@ webRoutes.use("/settings", requireSession);
 webRoutes.use("/settings/*", requireSession);
 webRoutes.use("/settings", requireAdmin);
 webRoutes.use("/settings/*", requireAdmin);
+webRoutes.use("/domains", requireSession);
+webRoutes.use("/domains/*", requireSession);
+webRoutes.use("/domains", requireAdmin);
+webRoutes.use("/domains/*", requireAdmin);
 webRoutes.use("/audit", requireSession);
 webRoutes.use("/audit", requireAdmin);
 webRoutes.use("/skills", requireSession);
@@ -3220,6 +3229,137 @@ webRoutes.post("/settings/cloudflare/test", async (c) => {
   if (!token) return c.redirect("/settings?cf_test=off#cloudflare");
   const status = await cloudflareApiFor(token, getSetting("cf_account_id") || undefined).verifyToken();
   return c.redirect(`/settings?cf_test=${status.ok ? "ok" : "bad"}#cloudflare`);
+});
+
+// ── Domains (Cloudflare) ─────────────────────────────────
+// Only reachable and only shown while Cloudflare is switched on; with it off
+// every /domains URL goes back to the overview, as if the page did not exist.
+
+function currentDesiredHosts() {
+  return desiredHosts({ dashboardHost: process.env.DASHBOARD_DOMAIN, apps: listApps() }, listCfDomains());
+}
+
+webRoutes.get("/domains", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const q = c.req.query.bind(c.req);
+  const api = cloudflareApiForInstance();
+  const domains = listCfDomains();
+  let available: Awaited<ReturnType<NonNullable<typeof api>["listZones"]>> = [];
+  let actions: Awaited<ReturnType<typeof syncDns>>["actions"] = [];
+  let apiError: string | null = null;
+  const tunnelId = getTunnelId();
+  if (api) {
+    try {
+      const known = new Set(domains.map((d) => d.zoneId));
+      available = (await api.listZones()).filter((z) => !known.has(z.id));
+      if (tunnelId) actions = (await syncDns(api, { desired: currentDesiredHosts(), domains, tunnelId, dryRun: true })).actions;
+    } catch {
+      apiError = DOMAIN_ERRORS.cf_api!;
+    }
+  }
+  return c.html(
+    layout(
+      "Domains",
+      renderDomainsPage({
+        domains,
+        available,
+        tunnelId,
+        actions,
+        flash: { saved: !!q("saved"), error: DOMAIN_ERRORS[q("error") ?? ""] ?? null, sync: q("sync") ? `DNS synced: ${Number(q("sync")) || 0} change(s).` : null, apiError },
+      }),
+      { username: user.username, userId: user.id, csrf: csrfField(c), isAdmin: true }
+    )
+  );
+});
+
+webRoutes.post("/domains/tunnel", async (c) => {
+  const user = c.get("user");
+  const api = cloudflareApiForInstance();
+  if (!api) return c.redirect("/domains?error=cf_off");
+  try {
+    const t = await ensureTunnel(api, process.env.DASHBOARD_DOMAIN);
+    logAudit(user.id, user.username, "cloudflare_tunnel_ready", { detail: t.created ? "created" : "reused" });
+  } catch {
+    return c.redirect("/domains?error=cf_api");
+  }
+  return c.redirect("/domains?saved=1#tunnel");
+});
+
+webRoutes.post("/domains/add", async (c) => {
+  const user = c.get("user");
+  const api = cloudflareApiForInstance();
+  if (!api) return c.redirect("/domains?error=cf_off");
+  const body = await c.req.parseBody({ all: true });
+  const zoneId = String(Array.isArray(body["zone_id"]) ? body["zone_id"][0] : body["zone_id"] ?? "");
+  const roles = parseRoles(body["roles"]);
+  if (roles.length === 0) return c.redirect("/domains?error=roles");
+  let zones;
+  try {
+    zones = await api.listZones();
+  } catch {
+    return c.redirect("/domains?error=cf_api");
+  }
+  // The name comes from Cloudflare, never from the form.
+  const zone = zones.find((z) => z.id === zoneId);
+  if (!zone) return c.redirect("/domains?error=zone_unknown");
+  addCfDomain(zone.id, zone.name, roles);
+  // First app-base domain on an instance without a base domain: use it, so new apps get names there.
+  if (roles.includes("apps") && !getSetting("base_domain")) setSetting("base_domain", zone.name);
+  logAudit(user.id, user.username, "cloudflare_domain_added", { detail: `${zone.name} (${roles.join(", ")})` });
+  return c.redirect("/domains?saved=1#domains");
+});
+
+webRoutes.post("/domains/sync", async (c) => {
+  const user = c.get("user");
+  const api = cloudflareApiForInstance();
+  if (!api) return c.redirect("/domains?error=cf_off");
+  const tunnelId = getTunnelId();
+  if (!tunnelId) return c.redirect("/domains?error=tunnel");
+  try {
+    const res = await syncDns(api, { desired: currentDesiredHosts(), domains: listCfDomains(), tunnelId });
+    const done = res.actions.filter((a) => a.kind === "create" || a.kind === "update" || a.kind === "delete").length - res.failed.length;
+    logAudit(user.id, user.username, "cloudflare_dns_synced", { detail: `${done} changed, ${res.failed.length} failed, ${res.actions.filter((a) => a.kind === "conflict").length} conflict(s)` });
+    return c.redirect(`/domains?sync=${Math.max(done, 0)}#dns`);
+  } catch {
+    return c.redirect("/domains?error=cf_api");
+  }
+});
+
+webRoutes.post("/domains/:zoneId/roles", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const zoneId = c.req.param("zoneId");
+  const d = getCfDomain(zoneId);
+  if (!d) return c.redirect("/domains?error=zone_unknown");
+  const roles = parseRoles((await c.req.parseBody({ all: true }))["roles"]);
+  if (roles.length === 0) return c.redirect("/domains?error=roles");
+  setCfDomainRoles(zoneId, roles);
+  logAudit(user.id, user.username, "cloudflare_domain_roles", { detail: `${d.name} (${roles.join(", ")})` });
+  return c.redirect("/domains?saved=1#domains");
+});
+
+webRoutes.post("/domains/:zoneId/remove", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const d = getCfDomain(c.req.param("zoneId"));
+  if (!d) return c.redirect("/domains?error=zone_unknown");
+  // Runway's own records in the zone go with it (best effort); anything it did not make is untouched.
+  let cleaned = 0;
+  const api = cloudflareApiForInstance();
+  if (api) {
+    try {
+      for (const r of await api.listManagedCnames(d.zoneId)) {
+        await api.deleteRecord(d.zoneId, r.id);
+        cleaned++;
+      }
+    } catch {
+      /* the domain is forgotten anyway; leftover records can be removed in Cloudflare */
+    }
+  }
+  removeCfDomain(d.zoneId);
+  logAudit(user.id, user.username, "cloudflare_domain_removed", { detail: `${d.name}, ${cleaned} record(s) removed` });
+  return c.redirect("/domains?saved=1#domains");
 });
 
 webRoutes.post("/settings", async (c) => {

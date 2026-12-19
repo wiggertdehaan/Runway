@@ -15,11 +15,40 @@ export interface CfTokenStatus {
   message: string;
 }
 
+export interface CfDnsRecord {
+  id: string;
+  name: string;
+  content: string;
+  comment: string;
+}
+
+/** Marks DNS records Runway made, so it never touches or deletes anyone else's. */
+export const DNS_COMMENT = "runway-managed";
+
+export interface CfTunnel {
+  id: string;
+  name: string;
+}
+
 export interface CloudflareApi {
   /** Is the token valid and active? */
   verifyToken(): Promise<CfTokenStatus>;
   /** Zones the token can see (for the account, when an account id is set). */
   listZones(): Promise<CfZone[]>;
+  /** CNAME records Runway manages in a zone (the ones carrying DNS_COMMENT). */
+  listManagedCnames(zoneId: string): Promise<CfDnsRecord[]>;
+  /** The CNAME for exactly this name, managed by Runway or not (to spot conflicts). */
+  findRecord(zoneId: string, name: string): Promise<{ id: string; type: string; content: string; comment: string } | null>;
+  /** Proxied CNAME to target, tagged with DNS_COMMENT. */
+  createCname(zoneId: string, name: string, target: string): Promise<CfDnsRecord>;
+  updateCname(zoneId: string, id: string, name: string, target: string): Promise<CfDnsRecord>;
+  deleteRecord(zoneId: string, id: string): Promise<void>;
+  /** The tunnel with this name, if it exists (and is not deleted). */
+  findTunnel(name: string): Promise<CfTunnel | null>;
+  /** A new remotely-managed tunnel. */
+  createTunnel(name: string): Promise<CfTunnel>;
+  /** The run token cloudflared needs. A secret: store it like one. */
+  getTunnelToken(tunnelId: string): Promise<string>;
 }
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -68,6 +97,15 @@ export function createCloudflareApi(
     return body;
   }
 
+  const acct = () => {
+    if (!opts.accountId) throw new CloudflareError("No account id is set.");
+    return encodeURIComponent(opts.accountId);
+  };
+  type Rec = { id: string; name: string; type: string; content: string; comment?: string | null };
+  const toRec = (r: Rec): CfDnsRecord => ({ id: r.id, name: r.name, content: r.content, comment: r.comment ?? "" });
+  const body = (name: string, target: string) =>
+    JSON.stringify({ type: "CNAME", name, content: target, proxied: true, ttl: 1, comment: DNS_COMMENT });
+
   return {
     async verifyToken() {
       try {
@@ -89,6 +127,50 @@ export function createCloudflareApi(
         if (!r.result_info || page >= r.result_info.total_pages) break;
       }
       return zones;
+    },
+    async listManagedCnames(zoneId) {
+      const out: CfDnsRecord[] = [];
+      for (let page = 1; page <= 50; page++) {
+        const q = new URLSearchParams({ type: "CNAME", "comment.exact": DNS_COMMENT, per_page: "100", page: String(page) });
+        const r = await call<Rec[]>(`/zones/${encodeURIComponent(zoneId)}/dns_records?${q}`);
+        out.push(...r.result.map(toRec));
+        if (!r.result_info || page >= r.result_info.total_pages) break;
+      }
+      return out;
+    },
+    async findRecord(zoneId, name) {
+      const q = new URLSearchParams({ name, per_page: "5" });
+      const r = await call<Rec[]>(`/zones/${encodeURIComponent(zoneId)}/dns_records?${q}`);
+      const x = r.result[0];
+      return x ? { id: x.id, type: x.type, content: x.content, comment: x.comment ?? "" } : null;
+    },
+    async createCname(zoneId, name, target) {
+      const r = await call<Rec>(`/zones/${encodeURIComponent(zoneId)}/dns_records`, { method: "POST", body: body(name, target) });
+      return toRec(r.result);
+    },
+    async updateCname(zoneId, id, name, target) {
+      const r = await call<Rec>(`/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`, { method: "PUT", body: body(name, target) });
+      return toRec(r.result);
+    },
+    async deleteRecord(zoneId, id) {
+      await call(`/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`, { method: "DELETE" });
+    },
+    async findTunnel(name) {
+      const q = new URLSearchParams({ name, is_deleted: "false" });
+      const r = await call<Array<{ id: string; name: string }>>(`/accounts/${acct()}/cfd_tunnel?${q}`);
+      const t = r.result.find((x) => x.name === name);
+      return t ? { id: t.id, name: t.name } : null;
+    },
+    async createTunnel(name) {
+      const r = await call<{ id: string; name: string }>(`/accounts/${acct()}/cfd_tunnel`, {
+        method: "POST",
+        body: JSON.stringify({ name, config_src: "cloudflare" }),
+      });
+      return { id: r.result.id, name: r.result.name };
+    },
+    async getTunnelToken(tunnelId) {
+      const r = await call<string>(`/accounts/${acct()}/cfd_tunnel/${encodeURIComponent(tunnelId)}/token`);
+      return r.result;
     },
   };
 }
