@@ -35,7 +35,9 @@ export type SettingKey =
   | "cf_account_id"
   | "cf_team_domain"
   | "cf_allowed_email_domains"
-  | "cf_origin_locked";
+  | "cf_origin_locked"
+  | "cf_tunnel_id"
+  | "cf_tunnel_token";
 
 export function getSetting(key: SettingKey): string | undefined {
   const row = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as
