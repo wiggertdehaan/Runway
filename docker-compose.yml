@@ -190,6 +190,9 @@ services:
       - RUNWAY_SOURCE_RETENTION=${RUNWAY_SOURCE_RETENTION:-}
       # Hours between the periodic scans of running apps. Empty = the default.
       - PERIODIC_SCAN_INTERVAL_HOURS=${PERIODIC_SCAN_INTERVAL_HOURS:-}
+      # Only used when Cloudflare is switched on in Settings: the cloudflared
+      # image Runway runs for the tunnel. Empty = the version Runway pins.
+      - CLOUDFLARED_IMAGE=${CLOUDFLARED_IMAGE:-}
     security_opt:
       - no-new-privileges:true
     tmpfs:
