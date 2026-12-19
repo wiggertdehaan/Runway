@@ -61,6 +61,10 @@ export interface App {
   scan_threshold: string;
   scan_floor_exempt: number;
   sso_enabled: number;
+  /** Cloudflare Access: NULL = the instance default (on while Cloudflare is on), 0 = public on purpose, 1 = on. */
+  cf_access: number | null;
+  /** Own list of allowed e-mail domains (comma separated). Empty = the instance's list. */
+  cf_access_domains: string | null;
   auto_rebuild: number;
   auto_patch_base: number;
   auto_minor_base: number;
@@ -360,6 +364,8 @@ type UpdatableAppFields = Partial<
     | "scan_threshold"
     | "scan_floor_exempt"
     | "sso_enabled"
+    | "cf_access"
+    | "cf_access_domains"
     | "auto_rebuild"
     | "auto_patch_base"
     | "auto_minor_base"

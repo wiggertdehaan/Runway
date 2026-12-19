@@ -70,11 +70,13 @@ const ORIGINAL_TOOLS = [
   "runway_set_basic_auth",
   "runway_get_sso",
   "runway_set_sso",
+  "runway_get_app_access",
+  "runway_set_app_access",
   "runway_list_deploys",
   "runway_rollback",
   "runway_package",
 ];
-const NEW_TOOLS = ["runway_list_runways", "runway_list_apps", "runway_create_app", "runway_rebuild", "runway_rescan"];
+const NEW_TOOLS = ["runway_list_runways", "runway_list_apps", "runway_create_app", "runway_rebuild", "runway_rescan", "runway_cloudflare", "runway_cloudflare_domain", "runway_cloudflare_sync"];
 const OVERVIEW_TOOLS = new Set(["runway_list_runways", "runway_list_apps"]);
 
 describe("the old way (one app key from the environment) is unchanged", () => {
@@ -288,6 +290,11 @@ describe("no credential in any answer", () => {
     runway_set_basic_auth: { enabled: true, username: "u", password: "pw-pw-pw-1-long" },
     runway_get_sso: {},
     runway_set_sso: { enabled: true, allowed_emails: ["a@example.com"] },
+    runway_get_app_access: {},
+    runway_set_app_access: { enabled: true, allowed_email_domains: ["example.com"] },
+    runway_cloudflare: {},
+    runway_cloudflare_domain: { name: "example.app", roles: ["apps"] },
+    runway_cloudflare_sync: {},
     runway_list_deploys: {},
     runway_rollback: {},
     runway_package: {},

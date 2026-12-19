@@ -3,10 +3,11 @@ import { listApps } from "../db/apps.js";
 import type { CloudflareApi } from "./api.js";
 import { CLOUDFLARED_CONTAINER, INTERNAL_NETWORK, cloudflaredImage, ensureCloudflared, type CloudflaredDocker, type CloudflaredOutcome } from "./cloudflared.js";
 import { cloudflareApiForInstance, getCfConfig, isCfEnabled } from "./config.js";
-import { dashboardAccessSpecs, syncAccess, type AccessSyncResult } from "./access.js";
+import { appAccessSpec, dashboardAccessSpecs, syncAccess, type AccessSyncResult } from "./access.js";
 import { desiredHosts, syncDns, type DnsSyncResult } from "./dns.js";
 import { listCfDomains, type CfDomain } from "./domains.js";
 import { buildIngress } from "./ingress.js";
+import { refreshCfAccessRoutes } from "./routes.js";
 import { onRoutesChanged } from "./trigger.js";
 
 export interface ReconcileInput {
@@ -14,16 +15,20 @@ export interface ReconcileInput {
   docker: CloudflaredDocker;
   domains: CfDomain[];
   dashboardHost?: string | null;
-  apps: Array<{ domain: string | null; custom_domain: string | null; status: string }>;
+  apps: Array<{ domain: string | null; custom_domain: string | null; status: string; cf_access: number | null; cf_access_domains: string | null }>;
   tunnelId: string;
   tunnelToken: string;
   image?: string;
+  /** Rewrites the routes of apps whose Access check changed; injected so tests need no gateway directory. */
+  refreshRoutes?: () => Promise<string[]>;
   /** Who gets through Access (from the settings). */
   access: { emailDomains: string[]; allowedIdps: string[] };
 }
 
 export interface ReconcileResult {
   hosts: number;
+  /** Apps whose gateway route was rewritten because their Access check changed. */
+  routesRefreshed: string[];
   ingress: "ok" | "failed";
   dns: DnsSyncResult | null;
   access: AccessSyncResult | null;
@@ -42,7 +47,7 @@ const msg = (err: unknown) => (err instanceof Error ? err.message : "Request fai
  */
 export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileResult> {
   const hosts = desiredHosts({ dashboardHost: i.dashboardHost, apps: i.apps }, i.domains);
-  const res: ReconcileResult = { hosts: hosts.length, ingress: "ok", dns: null, access: null, container: "unchanged", errors: [] };
+  const res: ReconcileResult = { hosts: hosts.length, routesRefreshed: [], ingress: "ok", dns: null, access: null, container: "unchanged", errors: [] };
   try {
     await i.api.putTunnelIngress(i.tunnelId, buildIngress(hosts));
   } catch (err) {
@@ -58,10 +63,22 @@ export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileR
   try {
     // The dashboard always sits behind Access once Cloudflare is on (no toggle: it is the control plane).
     const specs = i.dashboardHost && desiredHosts({ dashboardHost: i.dashboardHost, apps: [] }, i.domains).length > 0 ? dashboardAccessSpecs(i.dashboardHost, i.access) : [];
+    // Every app is behind Access unless it was made public on purpose.
+    for (const a of i.apps) {
+      if (a.status === "quarantined") continue;
+      const spec = appAccessSpec(a, i.domains, i.access);
+      if (spec && !specs.some((x) => x.name === spec.name)) specs.push(spec);
+    }
     res.access = await syncAccess(i.api, specs, i.domains);
     for (const f of res.access.failed) res.errors.push(`access ${f.name}: ${f.message}`);
   } catch (err) {
     res.errors.push(`access: ${msg(err)}`);
+  }
+  try {
+    // Routes ask for the JWT check only once the Access application (and so its audience) exists.
+    if (i.refreshRoutes) res.routesRefreshed = await i.refreshRoutes();
+  } catch (err) {
+    res.errors.push(`routes: ${msg(err)}`);
   }
   try {
     res.container = await ensureCloudflared(i.docker, {
@@ -92,6 +109,7 @@ export async function reconcileInstance(docker: CloudflaredDocker): Promise<Reco
     tunnelId,
     tunnelToken,
     access: { emailDomains: getCfConfig().allowedEmailDomains, allowedIdps: getCfConfig().allowedIdps },
+    refreshRoutes: refreshCfAccessRoutes,
   });
 }
 

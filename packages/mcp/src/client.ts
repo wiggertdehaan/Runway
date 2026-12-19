@@ -310,6 +310,36 @@ export class RunwayClient {
     });
   }
 
+  async getAppAccess(): Promise<{ app_id: string; cloudflare_enabled: boolean; access: boolean; allowed_email_domains: string[] }> {
+    return this.request("/app/access");
+  }
+
+  async setAppAccess(
+    enabled?: boolean,
+    allowedEmailDomains?: string[]
+  ): Promise<{ app_id: string; cloudflare_enabled: boolean; access: boolean; allowed_email_domains: string[] }> {
+    const body: Record<string, unknown> = {};
+    if (enabled !== undefined) body.enabled = enabled;
+    if (allowedEmailDomains !== undefined) body.allowed_email_domains = allowedEmailDomains;
+    return this.request("/app/access", { method: "PUT", body: JSON.stringify(body) });
+  }
+
+  async getCloudflare(): Promise<{ enabled: boolean; tunnel_id: string | null; domains: Array<{ name: string; roles: string[] }>; allowed_email_domains: string[] }> {
+    return this.request("/cloudflare");
+  }
+
+  async setCloudflareDomain(name: string, roles: string[]): Promise<{ name: string; roles: string[] }> {
+    return this.request(`/cloudflare/domains/${encodeURIComponent(name)}`, { method: "PUT", body: JSON.stringify({ roles }) });
+  }
+
+  async removeCloudflareDomain(name: string): Promise<{ removed: string; dns_records_removed: number }> {
+    return this.request(`/cloudflare/domains/${encodeURIComponent(name)}`, { method: "DELETE" });
+  }
+
+  async syncCloudflare(): Promise<unknown> {
+    return this.request("/cloudflare/sync", { method: "POST", body: "{}" });
+  }
+
   async rollback(deployId?: number, signal?: AbortSignal): Promise<unknown> {
     const sig = signal ? { signal } : {};
     if (deployId !== undefined) {

@@ -1,4 +1,4 @@
-import { mkdir, writeFile, unlink, access } from "node:fs/promises";
+import { mkdir, writeFile, unlink, access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
 import bcrypt from "bcryptjs";
@@ -6,6 +6,7 @@ import type { App } from "../db/apps.js";
 import { BASIC_AUTH_FLOOD_GUARD, proxyDepthFromEnv } from "../util/basic-auth.js";
 import { TRUSTED_COOKIE_NAME } from "../auth/basic-gate.js";
 import { routesChanged } from "../cloudflare/trigger.js";
+import { appRouteNeedsCfAccess } from "../cloudflare/enforce.js";
 
 const GATEWAY_CONFIG_DIR =
   process.env.GATEWAY_CONFIG_DIR || "/gateway-config";
@@ -27,7 +28,7 @@ export function buildDashboardRouteDoc(domain: string): Record<string, unknown> 
         // address must not serve them. A higher priority than the router
         // above, and an allow-list that matches no source answers 403.
         "control-internal": {
-          rule: `Host(\`${domain}\`) && (Path(\`/auth/verify\`) || Path(\`/maintenance\`) || PathPrefix(\`/auth/basic/\`))`,
+          rule: `Host(\`${domain}\`) && (Path(\`/auth/verify\`) || Path(\`/maintenance\`) || PathPrefix(\`/auth/basic/\`) || PathPrefix(\`/auth/cf-access/\`))`,
           priority: 100000,
           entryPoints: ["websecure"],
           service: "control",
@@ -70,6 +71,12 @@ export interface AppRouteConfig {
   port: number;
   basicAuth?: { htpasswd: string } | null;
   ssoEnabled?: boolean;
+  /**
+   * Cloudflare Access is on for this app: Traefik first asks control to check
+   * the Access JWT, so a request that skipped the tunnel gets nothing. Left
+   * out (the default) the route is exactly what it was before.
+   */
+  cfAccess?: boolean;
   /** Proxies in front of Traefik; defaults to RUNWAY_PROXY_DEPTH. Only used with basic auth. */
   proxyDepth?: number;
 }
@@ -159,7 +166,18 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
     };
   }
 
+  const cfAccessKey = `${routerKey}-cfaccess`;
+  if (cfg.cfAccess) {
+    middlewares[cfAccessKey] = {
+      forwardAuth: {
+        address: `http://control:3000/auth/cf-access/${cfg.appId}`,
+        // The check only needs the JWT header, which is always passed on.
+        trustForwardHeader: false,
+      },
+    };
+  }
   const routerMiddlewares: string[] = [stripUserKey];
+  if (cfg.cfAccess) routerMiddlewares.push(cfAccessKey);
   if (useSso) routerMiddlewares.push(forwardAuthKey);
   else if (useBasicAuth) routerMiddlewares.push(rateLimitKey, basicGateKey);
 
@@ -236,11 +254,25 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
  * watches the shared config directory and picks up new files
  * without requiring a reload.
  */
-export async function writeAppRoute(cfg: AppRouteConfig): Promise<void> {
+export async function writeAppRoute(
+  cfg: AppRouteConfig,
+  opts: { /** Do not tell the Cloudflare reconciler (it is the caller). */ silent?: boolean; /** Leave the file alone when it would not change. */ onlyIfChanged?: boolean } = {}
+): Promise<boolean> {
   await mkdir(GATEWAY_CONFIG_DIR, { recursive: true });
   const path = join(GATEWAY_CONFIG_DIR, `${cfg.appId}.yml`);
-  await writeFile(path, yaml.dump(buildAppRouteDoc(cfg)), "utf8");
-  routesChanged();
+  // With Cloudflare off this is false and the route is what it always was.
+  const full: AppRouteConfig = { ...cfg, cfAccess: cfg.cfAccess ?? appRouteNeedsCfAccess(cfg.appId) };
+  const text = yaml.dump(buildAppRouteDoc(full));
+  if (opts.onlyIfChanged) {
+    try {
+      if ((await readFile(path, "utf8")) === text) return false;
+    } catch {
+      /* no file yet: write it */
+    }
+  }
+  await writeFile(path, text, "utf8");
+  if (!opts.silent) routesChanged();
+  return true;
 }
 
 /** True when the app already has a route file in the gateway config. */

@@ -138,3 +138,18 @@ export function parseBaseImages(
     return [];
   }
 }
+
+/**
+ * The time of the latest deploy of each app, newest first, for the sidebar's
+ * "Recent" list. Only apps among `appIds` that have ever been deployed.
+ */
+export function recentDeploys(appIds: string[], limit = 3): Array<{ app_id: string; at: string }> {
+  if (appIds.length === 0) return [];
+  const marks = appIds.map(() => "?").join(",");
+  return db
+    .prepare(
+      `SELECT app_id, MAX(created_at) AS at FROM deploys
+       WHERE app_id IN (${marks}) GROUP BY app_id ORDER BY at DESC LIMIT ?`
+    )
+    .all(...appIds, limit) as unknown as Array<{ app_id: string; at: string }>;
+}

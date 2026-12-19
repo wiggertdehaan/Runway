@@ -19,7 +19,7 @@ import { normalizeHost } from "../auth/forward-auth.js";
  * dashboard host; this is the second lock, so a missing or stale gateway file
  * does not reopen them.
  */
-const INTERNAL_PATH = /^\/(auth\/verify|maintenance|auth\/basic\/[A-Za-z0-9_-]{1,64})\/*$/;
+const INTERNAL_PATH = /^\/(auth\/verify|maintenance|auth\/basic\/[A-Za-z0-9_-]{1,64}|auth\/cf-access\/[A-Za-z0-9_-]{1,64})\/*$/;
 
 export function isInternalRoute(path: string): boolean {
   return INTERNAL_PATH.test(path);
