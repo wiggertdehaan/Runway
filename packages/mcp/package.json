@@ -1,6 +1,6 @@
 {
   "name": "@runway/mcp",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "type": "module",
   "bin": {
     "runway-mcp": "./dist/index.js"
@@ -19,10 +19,10 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "vite": "^8.1.6",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   }
 }
