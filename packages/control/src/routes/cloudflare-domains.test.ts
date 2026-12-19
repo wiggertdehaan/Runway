@@ -7,11 +7,14 @@ import { createUser } from "../db/users.js";
 import { FakeCloudflare } from "../cloudflare/fake.js";
 import { saveCfSettings, setCloudflareApiFactory } from "../cloudflare/config.js";
 import { listCfDomains } from "../cloudflare/domains.js";
+import { FakeCfDocker } from "../cloudflare/fake-cloudflared.js";
+import { setCloudflaredDocker } from "../cloudflare/cloudflared.js";
 import { createApp, updateApp } from "../db/apps.js";
 
 const CSRF = "test-csrf-token";
 let sessions: Record<string, string> = {};
 let fake: FakeCloudflare;
+let cfd: FakeCfDocker;
 
 beforeAll(async () => {
   migrate();
@@ -25,11 +28,14 @@ function turnOn() {
   fake = new FakeCloudflare();
   fake.zones = [{ id: "z1", name: "wsvdebreek.app" }, { id: "z2", name: "example.com" }];
   setCloudflareApiFactory(() => fake);
+  cfd = new FakeCfDocker();
+  setCloudflaredDocker(cfd);
 }
 afterEach(() => {
   for (const k of ["cf_enabled", "cf_api_token", "cf_account_id", "cf_team_domain", "cf_allowed_email_domains", "cf_origin_locked", "cf_tunnel_id", "cf_tunnel_token", "base_domain"] as const) deleteSetting(k);
   db.exec("DELETE FROM cf_domains");
   setCloudflareApiFactory(null);
+  setCloudflaredDocker(null);
   delete process.env.DASHBOARD_DOMAIN;
 });
 
@@ -90,6 +96,8 @@ describe("with Cloudflare on", () => {
     expect(loc(await post("root", "/domains/sync"))).toMatch(/^\/domains\?sync=\d+#dns$/);
     expect(fake.records.map((r) => r.name).sort()).toEqual(["leden.wsvdebreek.app", "runway.wsvdebreek.app"]);
     expect(fake.records.every((r) => r.content.endsWith(".cfargotunnel.com"))).toBe(true);
+    expect(cfd.state?.running).toBe(true);
+    expect((await (await get("/domains")).text())).toContain("<strong>running</strong>");
     db.prepare("DELETE FROM apps WHERE id = ?").run(a.id);
   });
 
@@ -105,6 +113,29 @@ describe("with Cloudflare on", () => {
     expect(listCfDomains()).toEqual([]);
     const row = db.prepare(`SELECT detail FROM audit_log WHERE action = 'cloudflare_domain_removed' ORDER BY id DESC LIMIT 1`).get() as { detail: string };
     expect(row.detail).toContain("1 record(s) removed");
+  });
+
+  it("switching Cloudflare off removes the connector; the default state never touches docker", async () => {
+    turnOn();
+    await post("root", "/domains/tunnel");
+    await post("root", "/domains/sync");
+    expect(cfd.state).not.toBeNull();
+    await post("root", "/settings/cloudflare", []);
+    expect(cfd.state).toBeNull();
+    // already off: saving again must not call docker
+    cfd.calls = [];
+    await post("root", "/settings/cloudflare", []);
+    expect(cfd.calls).toEqual([]);
+  });
+
+  it("a failing connector is reported as a partial sync, DNS still done", async () => {
+    turnOn();
+    process.env.DASHBOARD_DOMAIN = "runway.wsvdebreek.app";
+    await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "dashboard"]]);
+    await post("root", "/domains/tunnel");
+    cfd.failStart = true;
+    expect(loc(await post("root", "/domains/sync"))).toBe("/domains?error=sync_partial");
+    expect(fake.records).toHaveLength(1);
   });
 
   it("an unreachable Cloudflare shows an error, not a crash", async () => {

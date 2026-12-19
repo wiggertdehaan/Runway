@@ -1,4 +1,4 @@
-import { DNS_COMMENT, type CfDnsRecord, type CfTokenStatus, type CfTunnel, type CfZone, type CloudflareApi } from "./api.js";
+import { DNS_COMMENT, type CfIngressRule, type CfDnsRecord, type CfTokenStatus, type CfTunnel, type CfZone, type CloudflareApi } from "./api.js";
 
 interface FakeRecord extends CfDnsRecord {
   zoneId: string;
@@ -12,6 +12,7 @@ export class FakeCloudflare implements CloudflareApi {
   zones: CfZone[] = [];
   records: FakeRecord[] = [];
   tunnels: CfTunnel[] = [];
+  ingress = new Map<string, CfIngressRule[]>();
   private seq = 0;
 
   async verifyToken() {
@@ -62,5 +63,9 @@ export class FakeCloudflare implements CloudflareApi {
   async getTunnelToken(id: string) {
     this.calls.push(`getTunnelToken ${id}`);
     return `token-for-${id}`;
+  }
+  async putTunnelIngress(id: string, ingress: CfIngressRule[]) {
+    this.calls.push(`putTunnelIngress ${id} ${ingress.length}`);
+    this.ingress.set(id, ingress);
   }
 }

@@ -255,6 +255,8 @@ import { cfErrorFromQuery, renderCloudflareCard } from "../ui/cloudflare-card.js
 import { DOMAIN_ERRORS, renderDomainsPage } from "../ui/domains.js";
 import { addCfDomain, getCfDomain, listCfDomains, parseRoles, removeCfDomain, setCfDomainRoles } from "../cloudflare/domains.js";
 import { desiredHosts, syncDns } from "../cloudflare/dns.js";
+import { getCloudflaredDocker, removeCloudflared, CLOUDFLARED_CONTAINER } from "../cloudflare/cloudflared.js";
+import { reconcileInstance } from "../cloudflare/reconcile.js";
 import { ensureTunnel, getTunnelId } from "../cloudflare/tunnel.js";
 import { cloudflareApiFor, cloudflareApiForInstance, getCfConfig, isCfEnabled, saveCfSettings } from "../cloudflare/config.js";
 import { requestHost } from "../middleware/internal-routes.js";
@@ -3205,6 +3207,7 @@ webRoutes.post("/settings/cloudflare", async (c) => {
   const user = c.get("user");
   const body = await c.req.parseBody();
   const f = (k: string): string => (typeof body[k] === "string" ? (body[k] as string) : "");
+  const wasEnabled = isCfEnabled();
   const res = saveCfSettings({
     enabled: f("enabled") === "1",
     token: f("api_token"),
@@ -3216,6 +3219,14 @@ webRoutes.post("/settings/cloudflare", async (c) => {
   if (!res.ok) {
     const code = { account_id: "cf_account_id", team_domain: "cf_team_domain", email_domains: "cf_email_domains", token_missing: "cf_token_missing", token_bad: "cf_token_bad" }[res.error];
     return c.redirect(`/settings?error=${code}#cloudflare`);
+  }
+  if (wasEnabled && !isCfEnabled()) {
+    // Switched off: the connector must not keep serving the apps. Records and the tunnel stay in Cloudflare.
+    try {
+      await removeCloudflared(await getCloudflaredDocker());
+    } catch (err) {
+      console.log(`Could not remove the cloudflared container: ${err instanceof Error ? err.message : err}`);
+    }
   }
   if (res.changed.length > 0) {
     // Names of what changed, never values (the token is a secret).
@@ -3249,7 +3260,13 @@ webRoutes.get("/domains", async (c) => {
   let actions: Awaited<ReturnType<typeof syncDns>>["actions"] = [];
   let apiError: string | null = null;
   const tunnelId = getTunnelId();
+  let tunnelRunning: boolean | null = null;
   if (api) {
+    try {
+      if (tunnelId) tunnelRunning = !!(await (await getCloudflaredDocker()).inspect(CLOUDFLARED_CONTAINER))?.running;
+    } catch {
+      tunnelRunning = null;
+    }
     try {
       const known = new Set(domains.map((d) => d.zoneId));
       available = (await api.listZones()).filter((z) => !known.has(z.id));
@@ -3265,6 +3282,7 @@ webRoutes.get("/domains", async (c) => {
         domains,
         available,
         tunnelId,
+        tunnelRunning,
         actions,
         flash: { saved: !!q("saved"), error: DOMAIN_ERRORS[q("error") ?? ""] ?? null, sync: q("sync") ? `DNS synced: ${Number(q("sync")) || 0} change(s).` : null, apiError },
       }),
@@ -3312,15 +3330,20 @@ webRoutes.post("/domains/add", async (c) => {
 
 webRoutes.post("/domains/sync", async (c) => {
   const user = c.get("user");
-  const api = cloudflareApiForInstance();
-  if (!api) return c.redirect("/domains?error=cf_off");
-  const tunnelId = getTunnelId();
-  if (!tunnelId) return c.redirect("/domains?error=tunnel");
+  if (!cloudflareApiForInstance()) return c.redirect("/domains?error=cf_off");
+  if (!getTunnelId()) return c.redirect("/domains?error=tunnel");
   try {
-    const res = await syncDns(api, { desired: currentDesiredHosts(), domains: listCfDomains(), tunnelId });
-    const done = res.actions.filter((a) => a.kind === "create" || a.kind === "update" || a.kind === "delete").length - res.failed.length;
-    logAudit(user.id, user.username, "cloudflare_dns_synced", { detail: `${done} changed, ${res.failed.length} failed, ${res.actions.filter((a) => a.kind === "conflict").length} conflict(s)` });
-    return c.redirect(`/domains?sync=${Math.max(done, 0)}#dns`);
+    const res = await reconcileInstance(await getCloudflaredDocker());
+    if (!res) return c.redirect("/domains?error=cf_off");
+    const changed = (res.dns?.actions ?? []).filter((a) => a.kind === "create" || a.kind === "update" || a.kind === "delete").length - (res.dns?.failed.length ?? 0);
+    logAudit(user.id, user.username, "cloudflare_synced", {
+      detail: `${Math.max(changed, 0)} dns changed, ${(res.dns?.actions ?? []).filter((a) => a.kind === "conflict").length} conflict(s), tunnel ${res.container}, ingress ${res.ingress}, ${res.errors.length} error(s)`,
+    });
+    if (res.errors.length > 0) {
+      console.log(`Cloudflare sync: ${res.errors.join("; ")}`);
+      return c.redirect("/domains?error=sync_partial");
+    }
+    return c.redirect(`/domains?sync=${Math.max(changed, 0)}#dns`);
   } catch {
     return c.redirect("/domains?error=cf_api");
   }
