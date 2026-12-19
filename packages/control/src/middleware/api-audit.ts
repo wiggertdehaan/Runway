@@ -47,6 +47,8 @@ export const UNAUDITED_READS: ReadonlySet<string> = new Set([
   "/api/v1/app/logs",
   "/api/v1/app/volumes",
   "/api/v1/app/sso",
+  "/api/v1/app/access",
+  "/api/v1/cloudflare", // domain names and roles, no secrets
   "/api/v1/app/skills",
   "/api/v1/app/deploys",
   "/api/v1/me", // who am I (user token)

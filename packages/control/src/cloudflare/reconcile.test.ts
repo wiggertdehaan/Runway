@@ -10,7 +10,7 @@ beforeAll(() => migrate());
 
 class D extends FakeCfDocker { get fail() { return this.failStart; } set fail(v: boolean) { this.failStart = v; } }
 const domains = [{ zoneId: "z1", name: "wsvdebreek.app", roles: ["dashboard" as const, "apps" as const] }];
-const apps = [{ domain: "leden.wsvdebreek.app", custom_domain: null, status: "running" }];
+const apps = [{ domain: "leden.wsvdebreek.app", custom_domain: null, status: "running", cf_access: null, cf_access_domains: null }];
 const base = { domains, dashboardHost: "runway.wsvdebreek.app", apps, tunnelId: "tun-1", tunnelToken: "tok", access: { emailDomains: ["wsvdebreek.nl"], allowedIdps: [] } };
 
 describe("buildIngress", () => {

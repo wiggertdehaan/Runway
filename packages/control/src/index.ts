@@ -118,8 +118,8 @@ if (dashboardDomain) {
 
 // Routes written by an older version leave an SSO app's custom domain open;
 // rewrite them now so the fix does not wait for the next deploy.
-const writeRoute = (a: ReturnType<typeof listApps>[number]) =>
-  writeAppRoute({
+const writeRoute = async (a: ReturnType<typeof listApps>[number]) => {
+  await writeAppRoute({
     appId: a.id,
     containerName: appContainerName(a.id),
     domain: a.domain!,
@@ -128,6 +128,7 @@ const writeRoute = (a: ReturnType<typeof listApps>[number]) =>
     basicAuth: appBasicAuth(a),
     ssoEnabled: !!a.sso_enabled,
   });
+};
 try {
   const repaired = await repairSsoRoutes({
     listApps,

@@ -204,7 +204,8 @@ import {
 import { deleteDevTokenAsAdmin, listAllDevTokens } from "../db/dev-tokens.js";
 import { grantableScopes, isScope, USER_TOKEN_DEFAULT_DAYS, USER_TOKEN_MAX_DAYS } from "../util/token-scopes.js";
 import { legacyExpiryNotice, renderNewTokenForm, renderTokenTable } from "../ui/token-lists.js";
-import { getLatestDeployWithScan, getLatestDeploys, parseBaseImages } from "../db/deploys.js";
+import { getLatestDeployWithScan, getLatestDeploys, parseBaseImages, recentDeploys } from "../db/deploys.js";
+import { agoText } from "../host/readings.js";
 import { describeBaseImage, lineOf, parseImageRef } from "../deploy/base-images.js";
 import {
   addNotice,
@@ -253,6 +254,8 @@ import {
 import { identityErrorFromQuery, renderInstanceCard, renderMark } from "../ui/instance-card.js";
 import { cfErrorFromQuery, renderCloudflareCard } from "../ui/cloudflare-card.js";
 import { DOMAIN_ERRORS, renderDomainsPage } from "../ui/domains.js";
+import { renderAppAccessCard } from "../ui/app-access.js";
+import { parseEmailDomains } from "../cloudflare/config.js";
 import { addCfDomain, getCfDomain, listCfDomains, parseRoles, removeCfDomain, setCfDomainRoles } from "../cloudflare/domains.js";
 import { desiredHosts, syncDns } from "../cloudflare/dns.js";
 import { getCloudflaredDocker, removeCloudflared, CLOUDFLARED_CONTAINER } from "../cloudflare/cloudflared.js";
@@ -377,6 +380,20 @@ function layout(
   const palBtn = paletteButtons();
   const paletteHtml = username ? renderPalette(buildPaletteItems({ admin, apps: visibleApps })) : "";
   const securityLink = `<a class="nav-link" href="/security" title="Security${secCount ? ` (${secCount} need attention)` : ""}">${icon('<path d="M12 3 4 6v6c0 4.5 3.2 8 8 9 4.8-1 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>')}<span class="lb">Security</span>${secCount ? `<span class="nav-count" aria-label="${escapeHtml(secCount)} need attention">${escapeHtml(secCount)}</span>` : ""}</a>`;
+  // Sidebar tips: one clear main button, the number of apps behind "Apps", and
+  // the last deploys with relative times.
+  const appCount = visibleApps.length > 0 ? `<span class="nav-count neutral" aria-label="${visibleApps.length} apps">${visibleApps.length}</span>` : "";
+  const newAppBtn = username
+    ? `<form method="POST" action="/apps" class="side-new">${csrf ?? ""}<button type="submit" class="side-primary" title="New app">${icon('<path d="M12 5v14M5 12h14"/>')}<span class="lb">New app</span></button></form>`
+    : "";
+  const recent = username
+    ? recentDeploys(visibleApps.map((a) => a.id)).map((r) => {
+        const a = visibleApps.find((x) => x.id === r.app_id);
+        const when = agoText(Date.now() - Date.parse(`${r.at.replace(" ", "T")}Z`));
+        return a ? `<a href="/apps/${encodeURIComponent(a.id)}" title="Deployed ${escapeHtml(when)}"><span class="nm">${escapeHtml(a.name ?? a.id)}</span><span class="when">${escapeHtml(when)}</span></a>` : "";
+      }).join("")
+    : "";
+  const recentHtml = recent ? `<div class="side-recent"><h2>Recent</h2>${recent}</div>` : "";
   const themeBtn = (cls: string) =>
     `<button type="button" class="${cls}" data-act="theme" aria-pressed="false" title="Toggle light/dark theme">
        <span class="theme-ic-light">${icon('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>')}</span>
@@ -396,13 +413,15 @@ function layout(
              <button type="button" class="menu-btn" id="menubtn" aria-label="Menu" aria-expanded="false" aria-controls="side-body">${icon('<path d="M4 7h16M4 12h16M4 17h16"/>')}</button>
            </div>
            <div class="side-body" id="side-body">
+             ${newAppBtn}
              ${palBtn.side}
              <nav class="side-nav" aria-label="Main">
                ${link("/overview", "Overview", '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13l3.5 7v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/>')}
-               ${link("/", "Apps", '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>')}
+               ${link("/", "Apps", '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>').replace("</a>", `${appCount}</a>`)}
                ${securityLink}
                ${adminLinks}
              </nav>
+             ${recentHtml}
              <div class="side-foot">
                <div class="side-meta">v${escapeHtml(APP_VERSION)} &middot; <a href="https://github.com/wiggertdehaan/Runway" target="_blank" rel="noopener noreferrer" title="Documentation">Docs</a></div>
                ${themeBtn("side-btn")}
@@ -2184,6 +2203,8 @@ webRoutes.get("/apps/:id", async (c) => {
               </form>
             </div>
 
+            ${isCfEnabled() ? renderAppAccessCard(app, isAdmin(user), c.req.query("error")) : ""}
+
             <div class="card" id="sso">
               <h2>SSO protection</h2>
               <p class="hint" style="margin:0.5rem 0 1rem">
@@ -2543,6 +2564,42 @@ webRoutes.post("/apps/:id/sso", async (c) => {
     });
   }
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1#sso`);
+});
+
+/**
+ * Cloudflare Access for one app. Making an app public is the risky direction,
+ * so only an administrator may do it; an owner may switch Access back on and
+ * narrow the e-mail domains. The change reaches Cloudflare with the next sync
+ * (a few seconds: the route write below triggers it).
+ */
+webRoutes.post("/apps/:id/cf-access", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const app = getApp(c.req.param("id"));
+  if (!app) return c.redirect("/");
+  const body = await c.req.parseBody();
+  const wantOn = body["enabled"] === "1";
+  if (!wantOn && !isAdmin(user)) return c.redirect(`/apps/${encodeURIComponent(app.id)}?error=cf_admin#cloudflare`);
+  const typed = String(body["domains"] ?? "").split(/[\s,;]+/).filter(Boolean);
+  const domains = parseEmailDomains(typed.join(","));
+  if (domains.length !== typed.length) return c.redirect(`/apps/${encodeURIComponent(app.id)}?error=cf_domains#cloudflare`);
+  updateApp(app.id, { cf_access: wantOn ? 1 : 0, cf_access_domains: domains.join(",") || null });
+  logAudit(user.id, user.username, "app_cf_access_changed", {
+    detail: `app=${app.id} access=${wantOn ? "on" : "off (public)"} domains=${domains.join(",") || "inherited"}`,
+  });
+  // Rewrite the route (and so wake the reconciler); that is also what puts the JWT check in or takes it out.
+  if (app.domain) {
+    await writeAppRoute({
+      appId: app.id,
+      containerName: appContainerName(app.id),
+      domain: app.domain,
+      customDomain: app.custom_domain,
+      port: app.port,
+      basicAuth: appBasicAuth(app),
+      ssoEnabled: !!app.sso_enabled,
+    });
+  }
+  return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1#cloudflare`);
 });
 
 webRoutes.post("/apps/:id/sso/email/delete", async (c) => {
