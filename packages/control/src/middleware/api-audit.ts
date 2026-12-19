@@ -1,5 +1,5 @@
 import type { Context, Next } from "hono";
-import { routePath } from "hono/route";
+import { matchedRoutes, routePath } from "hono/route";
 import { logApiAudit } from "../db/audit.js";
 import { getClientIp } from "./rate-limit.js";
 import type { ApiEnv } from "./auth.js";
@@ -56,6 +56,22 @@ export const UNAUDITED_READS: ReadonlySet<string> = new Set([
   "/api/v1/events/:eventId", // one event's known fields
 ]);
 
+/**
+ * The path params of the route that handled the request. Hono 5 puts
+ * routeIndex back to this middleware once next() returns, so c.req.param()
+ * would only see this middleware's own (empty) params; point it at the last
+ * matched route for the read.
+ */
+function finalHandlerParams(c: Context<ApiEnv>): Record<string, string> {
+  const own = c.req.routeIndex;
+  try {
+    c.req.routeIndex = Math.max(matchedRoutes(c).length - 1, 0);
+    return c.req.param() as Record<string, string>;
+  } finally {
+    c.req.routeIndex = own;
+  }
+}
+
 /** Largest JSON body the middleware looks at to name the fields. */
 const MAX_INSPECT_BYTES = 1_000_000;
 
@@ -95,7 +111,7 @@ export async function apiAudit(c: Context<ApiEnv>, next: Next) {
           // For a user token the person is part of the record (the token id
           // is the actor, but "who is that" is the first question).
           actor.kind === "user-token" ? `user=${safeName(actor.username)}` : "",
-          describeParams(c.req.param() as Record<string, string>),
+          describeParams(finalHandlerParams(c)),
           fields,
           `status=${threw ? 500 : status}`,
           client ? `client=${client}` : "",
