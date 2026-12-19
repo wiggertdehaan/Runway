@@ -251,6 +251,8 @@ import {
   pageTitle,
 } from "../instance/identity.js";
 import { identityErrorFromQuery, renderInstanceCard, renderMark } from "../ui/instance-card.js";
+import { cfErrorFromQuery, renderCloudflareCard } from "../ui/cloudflare-card.js";
+import { cloudflareApiFor, getCfConfig, saveCfSettings } from "../cloudflare/config.js";
 import { requestHost } from "../middleware/internal-routes.js";
 import { csrfField, injectCsrfFields } from "../middleware/csrf.js";
 import { cleanDescription } from "../util/description.js";
@@ -3016,6 +3018,7 @@ webRoutes.get("/settings", (c) => {
           <a href="#image-retention">Image retention</a>
           <a href="#require-2fa">Two-factor</a>
           <a href="#sso">Single Sign-On</a>
+          <a href="#cloudflare">Cloudflare</a>
         </nav>
         <div>
           <div class="card" id="domain">
@@ -3173,12 +3176,50 @@ webRoutes.get("/settings", (c) => {
               </div>
             </details>
           </div>
+
+          ${renderCloudflareCard(getCfConfig(), { error: cfErrorFromQuery(error), test: c.req.query("cf_test") ? cfTestText(c.req.query("cf_test")!) : null })}
         </div>
       </div>
     `,
       { username: user.username, userId: user.id, csrf: csrfField(c), isAdmin: isAdmin(user) }
     )
   );
+});
+
+/** Short, fixed outcomes only: nothing a remote server said is put in a URL. */
+function cfTestText(code: string): string {
+  return code === "ok" ? "ok" : code === "off" ? "Store an API token first." : "Cloudflare did not accept the token. Check that it is active and not expired.";
+}
+
+/** Cloudflare settings (admin-only through the /settings/* guard). */
+webRoutes.post("/settings/cloudflare", async (c) => {
+  const user = c.get("user");
+  const body = await c.req.parseBody();
+  const f = (k: string): string => (typeof body[k] === "string" ? (body[k] as string) : "");
+  const res = saveCfSettings({
+    enabled: f("enabled") === "1",
+    token: f("api_token"),
+    accountId: f("account_id"),
+    teamDomain: f("team_domain"),
+    emailDomains: f("email_domains"),
+    originLocked: f("origin_locked") === "1",
+  });
+  if (!res.ok) {
+    const code = { account_id: "cf_account_id", team_domain: "cf_team_domain", email_domains: "cf_email_domains", token_missing: "cf_token_missing", token_bad: "cf_token_bad" }[res.error];
+    return c.redirect(`/settings?error=${code}#cloudflare`);
+  }
+  if (res.changed.length > 0) {
+    // Names of what changed, never values (the token is a secret).
+    logAudit(user.id, user.username, "cloudflare_settings_changed", { detail: res.changed.join(", ") });
+  }
+  return c.redirect("/settings?saved=1#cloudflare");
+});
+
+webRoutes.post("/settings/cloudflare/test", async (c) => {
+  const token = getSetting("cf_api_token");
+  if (!token) return c.redirect("/settings?cf_test=off#cloudflare");
+  const status = await cloudflareApiFor(token, getSetting("cf_account_id") || undefined).verifyToken();
+  return c.redirect(`/settings?cf_test=${status.ok ? "ok" : "bad"}#cloudflare`);
 });
 
 webRoutes.post("/settings", async (c) => {
