@@ -2,7 +2,8 @@ import { getSetting } from "../db/settings.js";
 import { listApps } from "../db/apps.js";
 import type { CloudflareApi } from "./api.js";
 import { CLOUDFLARED_CONTAINER, INTERNAL_NETWORK, cloudflaredImage, ensureCloudflared, type CloudflaredDocker, type CloudflaredOutcome } from "./cloudflared.js";
-import { cloudflareApiForInstance, isCfEnabled } from "./config.js";
+import { cloudflareApiForInstance, getCfConfig, isCfEnabled } from "./config.js";
+import { dashboardAccessSpecs, syncAccess, type AccessSyncResult } from "./access.js";
 import { desiredHosts, syncDns, type DnsSyncResult } from "./dns.js";
 import { listCfDomains, type CfDomain } from "./domains.js";
 import { buildIngress } from "./ingress.js";
@@ -17,12 +18,15 @@ export interface ReconcileInput {
   tunnelId: string;
   tunnelToken: string;
   image?: string;
+  /** Who gets through Access (from the settings). */
+  access: { emailDomains: string[]; allowedIdps: string[] };
 }
 
 export interface ReconcileResult {
   hosts: number;
   ingress: "ok" | "failed";
   dns: DnsSyncResult | null;
+  access: AccessSyncResult | null;
   container: CloudflaredOutcome | "failed";
   /** Short messages, never holding a token. */
   errors: string[];
@@ -38,7 +42,7 @@ const msg = (err: unknown) => (err instanceof Error ? err.message : "Request fai
  */
 export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileResult> {
   const hosts = desiredHosts({ dashboardHost: i.dashboardHost, apps: i.apps }, i.domains);
-  const res: ReconcileResult = { hosts: hosts.length, ingress: "ok", dns: null, container: "unchanged", errors: [] };
+  const res: ReconcileResult = { hosts: hosts.length, ingress: "ok", dns: null, access: null, container: "unchanged", errors: [] };
   try {
     await i.api.putTunnelIngress(i.tunnelId, buildIngress(hosts));
   } catch (err) {
@@ -50,6 +54,14 @@ export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileR
     for (const f of res.dns.failed) res.errors.push(`dns ${f.host}: ${f.message}`);
   } catch (err) {
     res.errors.push(`dns: ${msg(err)}`);
+  }
+  try {
+    // The dashboard always sits behind Access once Cloudflare is on (no toggle: it is the control plane).
+    const specs = i.dashboardHost && desiredHosts({ dashboardHost: i.dashboardHost, apps: [] }, i.domains).length > 0 ? dashboardAccessSpecs(i.dashboardHost, i.access) : [];
+    res.access = await syncAccess(i.api, specs, i.domains);
+    for (const f of res.access.failed) res.errors.push(`access ${f.name}: ${f.message}`);
+  } catch (err) {
+    res.errors.push(`access: ${msg(err)}`);
   }
   try {
     res.container = await ensureCloudflared(i.docker, {
@@ -79,6 +91,7 @@ export async function reconcileInstance(docker: CloudflaredDocker): Promise<Reco
     apps: listApps(),
     tunnelId,
     tunnelToken,
+    access: { emailDomains: getCfConfig().allowedEmailDomains, allowedIdps: getCfConfig().allowedIdps },
   });
 }
 

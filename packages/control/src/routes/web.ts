@@ -3215,9 +3215,10 @@ webRoutes.post("/settings/cloudflare", async (c) => {
     teamDomain: f("team_domain"),
     emailDomains: f("email_domains"),
     originLocked: f("origin_locked") === "1",
+    idps: f("idps"),
   });
   if (!res.ok) {
-    const code = { account_id: "cf_account_id", team_domain: "cf_team_domain", email_domains: "cf_email_domains", token_missing: "cf_token_missing", token_bad: "cf_token_bad" }[res.error];
+    const code = { account_id: "cf_account_id", team_domain: "cf_team_domain", email_domains: "cf_email_domains", token_missing: "cf_token_missing", token_bad: "cf_token_bad", idps: "cf_idps" }[res.error];
     return c.redirect(`/settings?error=${code}#cloudflare`);
   }
   if (wasEnabled && !isCfEnabled()) {
@@ -3337,7 +3338,7 @@ webRoutes.post("/domains/sync", async (c) => {
     if (!res) return c.redirect("/domains?error=cf_off");
     const changed = (res.dns?.actions ?? []).filter((a) => a.kind === "create" || a.kind === "update" || a.kind === "delete").length - (res.dns?.failed.length ?? 0);
     logAudit(user.id, user.username, "cloudflare_synced", {
-      detail: `${Math.max(changed, 0)} dns changed, ${(res.dns?.actions ?? []).filter((a) => a.kind === "conflict").length} conflict(s), tunnel ${res.container}, ingress ${res.ingress}, ${res.errors.length} error(s)`,
+      detail: `${Math.max(changed, 0)} dns changed, access +${res.access?.created.length ?? 0}/~${res.access?.updated.length ?? 0}/-${res.access?.deleted.length ?? 0}, ${(res.dns?.actions ?? []).filter((a) => a.kind === "conflict").length} conflict(s), tunnel ${res.container}, ingress ${res.ingress}, ${res.errors.length} error(s)`,
     });
     if (res.errors.length > 0) {
       console.log(`Cloudflare sync: ${res.errors.join("; ")}`);

@@ -148,7 +148,12 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
     middlewares[forwardAuthKey] = {
       forwardAuth: {
         address: "http://control:3000/auth/verify",
-        trustForwardHeader: true,
+        // /auth/verify decides WHICH app is being visited from X-Forwarded-Host.
+        // With trustForwardHeader Traefik passes on whatever a client (or a
+        // proxy in front, like Cloudflare) put in that header, and a forged
+        // value would pick another app's rules. Without it Traefik fills
+        // X-Forwarded-Host/-Proto/-Uri itself, from the request it routed.
+        trustForwardHeader: false,
         authResponseHeaders: ["X-Forwarded-User"],
       },
     };

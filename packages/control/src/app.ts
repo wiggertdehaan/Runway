@@ -4,6 +4,7 @@ import { securityHeaders } from "./middleware/security.js";
 import { verifyCsrf } from "./middleware/csrf.js";
 import { keepInternalRoutesOffTheDashboardHost } from "./middleware/internal-routes.js";
 import { expireLegacySessionCookie } from "./middleware/cookies.js";
+import { cfAccessGuard } from "./middleware/cf-access.js";
 import { apiRateLimit } from "./middleware/rate-limit.js";
 import { assetRoutes } from "./routes/assets.js";
 import { instanceRoutes } from "./routes/instance.js";
@@ -18,6 +19,8 @@ export const app = new Hono();
 
 app.use(logger());
 app.use(securityHeaders);
+// Optional (Cloudflare on): the dashboard host needs a valid Access JWT. No-op otherwise.
+app.use(cfAccessGuard);
 // S23: /auth/verify and /maintenance are for Traefik, not for the dashboard host.
 app.use(keepInternalRoutesOffTheDashboardHost);
 // S02: browsers that still hold the old domain-wide session cookie are told to

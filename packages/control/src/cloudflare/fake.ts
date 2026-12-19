@@ -1,4 +1,4 @@
-import { DNS_COMMENT, type CfIngressRule, type CfDnsRecord, type CfTokenStatus, type CfTunnel, type CfZone, type CloudflareApi } from "./api.js";
+import { DNS_COMMENT, type CfAccessApp, type CfAccessSpec, type CfIngressRule, type CfDnsRecord, type CfTokenStatus, type CfTunnel, type CfZone, type CloudflareApi } from "./api.js";
 
 interface FakeRecord extends CfDnsRecord {
   zoneId: string;
@@ -13,6 +13,7 @@ export class FakeCloudflare implements CloudflareApi {
   records: FakeRecord[] = [];
   tunnels: CfTunnel[] = [];
   ingress = new Map<string, CfIngressRule[]>();
+  accessApps: Array<CfAccessApp & { spec: CfAccessSpec }> = [];
   private seq = 0;
 
   async verifyToken() {
@@ -67,5 +68,26 @@ export class FakeCloudflare implements CloudflareApi {
   async putTunnelIngress(id: string, ingress: CfIngressRule[]) {
     this.calls.push(`putTunnelIngress ${id} ${ingress.length}`);
     this.ingress.set(id, ingress);
+  }
+  async listAccessApps() {
+    this.calls.push("listAccessApps");
+    return this.accessApps.map(({ id, name, aud }) => ({ id, name, aud }));
+  }
+  async createAccessApp(spec: CfAccessSpec) {
+    this.calls.push(`createAccessApp ${spec.name}`);
+    const a = { id: `acc-${++this.seq}`, name: spec.name, aud: `aud-${this.seq}`, spec };
+    this.accessApps.push(a);
+    return { id: a.id, name: a.name, aud: a.aud };
+  }
+  async updateAccessApp(id: string, spec: CfAccessSpec) {
+    this.calls.push(`updateAccessApp ${spec.name}`);
+    const a = this.accessApps.find((x) => x.id === id)!;
+    a.spec = spec;
+    a.name = spec.name;
+    return { id: a.id, name: a.name, aud: a.aud };
+  }
+  async deleteAccessApp(id: string) {
+    this.calls.push(`deleteAccessApp ${id}`);
+    this.accessApps = this.accessApps.filter((x) => x.id !== id);
   }
 }
