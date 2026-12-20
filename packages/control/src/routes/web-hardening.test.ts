@@ -80,10 +80,13 @@ describe("env values", () => {
     expect(html).toContain(`data-url="/apps/${appId}/env/DB_PASSWORD/value"`);
   });
 
+  /** What the Show button sends: our own page, the custom header. */
+  const own = { "x-requested-with": "runway", "sec-fetch-site": "same-origin" };
+
   it("are returned on request to the owner and to an admin, audited by key name only", async () => {
     db.exec("DELETE FROM audit_log");
     for (const who of ["olga", "root"]) {
-      const r = await get(`/apps/${appId}/env/DB_PASSWORD/value`, who);
+      const r = await get(`/apps/${appId}/env/DB_PASSWORD/value`, who, own);
       expect(r.status).toBe(200);
       expect(await r.json()).toEqual({ value: "hunter2-very-secret" });
       expect(r.headers.get("cache-control")).toBe("no-store");
@@ -94,13 +97,41 @@ describe("env values", () => {
     expect(JSON.stringify(rows)).not.toContain("hunter2");
   });
 
-  it("not to somebody else, not without a session, not to a cross-site request, not for a key that is not there", async () => {
-    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, "otto")).status).not.toBe(200);
-    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, null)).status).not.toBe(200);
-    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, "olga", { "sec-fetch-site": "cross-site" })).status).toBe(403);
-    expect((await get(`/apps/${appId}/env/NOPE/value`, "olga")).status).toBe(404);
-    expect((await get(`/apps/${appId}/env/constructor/value`, "olga")).status).toBe(404);
-    expect((await get(`/apps/nosuchapp/env/DB_PASSWORD/value`, "olga")).status).not.toBe(200);
+  it("not to somebody else, not without a session, not for a key that is not there", async () => {
+    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, "otto", own)).status).not.toBe(200);
+    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, null, own)).status).not.toBe(200);
+    expect((await get(`/apps/${appId}/env/NOPE/value`, "olga", own)).status).toBe(404);
+    expect((await get(`/apps/${appId}/env/constructor/value`, "olga", own)).status).toBe(404);
+    expect((await get(`/apps/nosuchapp/env/DB_PASSWORD/value`, "olga", own)).status).not.toBe(200);
+  });
+
+  it("only our own page asks: not from a sister subdomain (same-site), not cross-site, not without the header", async () => {
+    db.exec("DELETE FROM audit_log");
+    const url = `/apps/${appId}/env/DB_PASSWORD/value`;
+    // a gehoste app on a sibling subdomain: same-site, the Lax cookie goes along, but it cannot add the header
+    expect((await get(url, "olga", { "sec-fetch-site": "same-site", "x-requested-with": "runway" })).status).toBe(403);
+    expect((await get(url, "olga", { "sec-fetch-site": "cross-site", "x-requested-with": "runway" })).status).toBe(403);
+    expect((await get(url, "olga", { "sec-fetch-site": "same-origin" })).status).toBe(403); // no header
+    expect((await get(url, "olga", { "sec-fetch-site": "none" })).status).toBe(403); // typed in the address bar
+    expect((await get(url, "olga")).status).toBe(403);
+    expect((await get(url, "olga", { "x-requested-with": "XMLHttpRequest", "sec-fetch-site": "same-origin" })).status).toBe(403);
+    // none of that wrote a line in the visitor's name
+    expect((db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'env_value_shown'").get() as { n: number }).n).toBe(0);
+  });
+
+  it("a loop of reveals writes one line a minute per person, app and variable", async () => {
+    db.exec("DELETE FROM audit_log");
+    for (let i = 0; i < 25; i++) expect((await get(`/apps/${appId}/env/API_KEY/value`, "olga", own)).status).toBe(200);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'env_value_shown'").get() as { n: number }).n).toBe(1);
+    // another variable is its own line
+    setEnvVars(appId, { FRESH_ONE: "v" });
+    await get(`/apps/${appId}/env/FRESH_ONE/value`, "olga", own);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'env_value_shown'").get() as { n: number }).n).toBe(2);
+  });
+
+  it("the Show button sends exactly what the route wants", async () => {
+    const { CLIENT_JS } = await import("../ui/client.js");
+    expect(CLIENT_JS).toContain("'X-Requested-With': 'runway'");
   });
 });
 
@@ -219,5 +250,79 @@ describe("dashboard changes are in the audit log (field names, never values)", (
     expect(dashboardAuditEntry("POST", "/apps/a1/rebuild", {}, 302)).toBeNull();
     expect(dashboardAuditEntry("POST", "/apps/a1/env", { key: "bad key;drop", value: "v" }, 302)!.detail).not.toContain("key=bad");
     expect(dashboardAuditEntry("POST", "/apps/a1/env", { key: "OK_1", value: "v", _csrf: "t" }, 302)!.detail).toBe("app=a1 fields=key,value key=OK_1 status=302");
+  });
+});
+
+describe("htmx cannot be turned into an action by injected HTML", () => {
+  /** Run just the hardening part of the page script against a stand-in document, and fire htmx events at it. */
+  async function listener() {
+    const { CLIENT_JS } = await import("../ui/client.js");
+    const start = CLIENT_JS.indexOf("// htmx hardening start");
+    const end = CLIENT_JS.indexOf("// htmx hardening end");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const handlers: Array<(e: unknown) => void> = [];
+    const { runInNewContext } = await import("node:vm");
+    runInNewContext(CLIENT_JS.slice(start, end), { document: { addEventListener: (_t: string, fn: (e: unknown) => void) => handlers.push(fn) } });
+    expect(handlers).toHaveLength(1);
+    return (verb: string, path: string) => {
+      let cancelled = false;
+      handlers[0]!({ detail: { requestConfig: { verb, path } }, preventDefault: () => (cancelled = true) });
+      return cancelled;
+    };
+  }
+
+  it("only the two polls may run: GET /partials/... and GET /apps/<id>/rebuild-status", async () => {
+    const run = await listener();
+    expect(run("get", "/partials/apps")).toBe(false);
+    expect(run("get", "/apps/abc123def456/rebuild-status")).toBe(false);
+    expect(run("GET", "/apps/abc123def456/rebuild-status?x=1")).toBe(false);
+  });
+
+  it("every other request is cancelled: a POST, PUT, DELETE and PATCH with a trigger of load, and GETs anywhere else", async () => {
+    const run = await listener();
+    for (const verb of ["post", "put", "delete", "patch"]) {
+      for (const path of ["/apps/abc/env/KEY/delete", "/users/x/delete", "/settings/webhook", "/apps/abc/basic-auth", "/partials/apps"]) {
+        expect(run(verb, path), `${verb} ${path}`).toBe(true);
+      }
+    }
+    expect(run("get", "/apps/abc/source")).toBe(true);
+    expect(run("get", "/users")).toBe(true);
+    expect(run("get", "https://evil.example/partials/apps")).toBe(true);
+    expect(run("get", "//evil.example/partials/apps")).toBe(true);
+    expect(run("get", "/apps/abc/../../users/rebuild-status")).toBe(true);
+    expect(run("", "")).toBe(true);
+  });
+
+  it("the page tells htmx not to evaluate, run script tags or leave the origin", async () => {
+    const html = await (await app.request("/login")).text();
+    expect(html).toContain('name="htmx-config"');
+    const cfg = JSON.parse(/name="htmx-config" content='([^']+)'/.exec(html)![1]!);
+    expect(cfg).toMatchObject({ allowEval: false, allowScriptTags: false, selfRequestsOnly: true });
+  });
+
+  it("the two real polls are the only htmx attributes the templates write", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { fileURLToPath } = await import("node:url");
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    let out = "";
+    try {
+      out = execFileSync("grep", ["-rhoE", 'hx-(get|post|put|delete|patch)="[^"]*"', root, "--include=*.ts"], { encoding: "utf8" });
+    } catch {
+      out = "";
+    }
+    const found = [...new Set(out.split("\n").filter((l) => l && !l.includes("${") === false || l))];
+    for (const l of out.split("\n").filter(Boolean)) expect(l.startsWith("hx-get=")).toBe(true); // only GETs, no hx-post/put/delete anywhere
+    expect(found.length).toBeGreaterThan(0);
+  });
+});
+
+describe("deleting an env var asks first", () => {
+  it("the Delete form carries a confirmation that names the variable, escaped", async () => {
+    setEnvVars(appId, { 'WEIRD"><b>': "v", PLAIN_ONE: "v" });
+    const html = await (await get(`/apps/${appId}`, "olga")).text();
+    expect(html).toContain(`/env/PLAIN_ONE/delete" style="margin:0" data-confirm="Delete PLAIN_ONE? The app loses it at its next deploy; the value cannot be recovered."`);
+    expect(html).not.toContain('data-confirm="Delete WEIRD"><b>');
+    expect(html).not.toMatch(/<[a-z][^>]*\son[a-z]+\s*=/i);
   });
 });

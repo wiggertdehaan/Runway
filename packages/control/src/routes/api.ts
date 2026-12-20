@@ -1,4 +1,5 @@
 import { resolveHardening } from "../deploy/hardening.js";
+import { APP_DOMAINS_MESSAGES, checkAppAccessDomains } from "../cloudflare/access-domains.js";
 import { listOldNamesForApp } from "../db/old-names.js";
 import { OLD_NAME_MESSAGES, currentCf, effectiveMode, primaryHost, type OldNameError } from "../util/old-names.js";
 import { deleteOldName, saveOldName } from "../deploy/old-names-actions.js";
@@ -311,6 +312,8 @@ apiRoutes.post("/app/configure", async (c) => {
       ssoEnabled: !!updated.sso_enabled,
     });
   }
+  // The old names of this app redirect to its current name, which just changed (route file or not).
+  if (updated.domain !== app.domain) await syncOldNames();
 
   return c.json(toConfigResponse(updated));
 });
@@ -459,7 +462,7 @@ apiRoutes.post("/app/deploy", async (c) => {
           status: "rejected",
           error: err.message,
           pattern: err.pattern,
-          hint: "Remove references to cloud metadata endpoints from your build context.",
+          hint: err.hint,
         },
         400
       );
@@ -803,7 +806,8 @@ apiRoutes.put("/app/old-names", async (c) => {
   if (body.mode !== undefined && body.mode !== "redirect" && body.mode !== "serve") {
     return c.json({ error: 'mode must be "redirect" or "serve"' }, 400);
   }
-  const done = await saveOldName(app, body.host, body.mode === "serve" ? "serve" : "redirect");
+  const actor = c.get("actor");
+  const done = await saveOldName(app, body.host, body.mode === "serve" ? "serve" : "redirect", { admin: actor.kind === "user-token" && actor.role === "admin" });
   if (!done.ok) return c.json({ error: OLD_NAME_MESSAGES[done.error as OldNameError] ?? "Not found", code: done.error }, 400);
   return c.json({ ...oldNamesView(app.id), ...(done.sync.errors.length ? { sync_errors: done.sync.errors } : {}) });
 });
@@ -1052,6 +1056,12 @@ apiRoutes.put("/app/access", async (c) => {
     }
     domains = parseEmailDomains(body.allowed_email_domains.join(","));
     if (domains.length !== body.allowed_email_domains.length) return c.json({ error: "Invalid e-mail domain in allowed_email_domains." }, 400);
+    // Only an administrator (user token) may go beyond the instance list, and nobody may list a public mail domain.
+    const allowed = checkAppAccessDomains(domains, {
+      isAdmin: actor.kind === "user-token" && actor.role === "admin",
+      current: parseEmailDomains(app.cf_access_domains ?? ""),
+    });
+    if (!allowed.ok) return c.json({ error: APP_DOMAINS_MESSAGES[allowed.error], code: allowed.error, domain: allowed.domain }, 403);
   }
   const updated = updateApp(app.id, { cf_access: enabled ? 1 : 0, cf_access_domains: domains.join(",") || null });
   if (!updated) return c.json({ error: "App not found" }, 404);

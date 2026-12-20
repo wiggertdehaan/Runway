@@ -107,9 +107,10 @@ describe("the app's Access application", () => {
     expect(appAccessSpec({ ...base, domain: "x.elsewhere.nl", custom_domain: null }, [{ zoneId: "z1", name: "example.app", roles: ["apps"] }], inherited)).toBeNull();
   });
 
-  it("reconcile creates it, and only then does the route ask for the JWT check", async () => {
+  it("the route asks for the JWT check from the start; reconcile creates the application, access first and the way in after", async () => {
     turnOn();
-    expect(appRouteNeedsCfAccess(appId)).toBe(false); // no Access application yet: never lock an app out
+    // No Access application yet: the route is already closed (503 from the check), not open.
+    expect(appRouteNeedsCfAccess(appId)).toBe(true);
     let refreshed = 0;
     const res = await reconcileCloudflare({
       api: fake,
@@ -126,9 +127,50 @@ describe("the app's Access application", () => {
     expect(fake.accessApps.map((a) => a.name).sort()).toEqual(["runway: leden.example.app", "runway: runway.example.app", "runway: runway.example.app (api)"]);
     expect(refreshed).toBe(1);
     expect(appRouteNeedsCfAccess(appId)).toBe(true);
+    // ORDER: every Access application exists before the tunnel ingress and the DNS records that open the way in
+    const firstWayIn = fake.calls.findIndex((c) => c === "putTunnelIngress" || c.startsWith("putTunnelIngress") || c.startsWith("createCname"));
+    const lastAccess = fake.calls.map((c, i) => (c.startsWith("createAccessApp") || c.startsWith("updateAccessApp") ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+    expect(lastAccess).toBeGreaterThanOrEqual(0);
+    expect(firstWayIn).toBeGreaterThan(lastAccess);
     const doc = buildAppRouteDoc({ appId, containerName: "c", domain: "leden.example.app", port: 3000, cfAccess: true }) as any;
     expect(doc.http.routers[`app-${appId}`].middlewares).toEqual([`app-${appId}-stripuser`, `app-${appId}-cfaccess`]);
     expect(doc.http.middlewares[`app-${appId}-cfaccess`].forwardAuth).toEqual({ address: `http://control:3000/auth/cf-access/${appId}`, trustForwardHeader: false });
+  });
+
+  it("the check answers 503 (closed, with a reason) while the application does not exist, and 403 for a bad JWT afterwards", async () => {
+    turnOn();
+    const host = { host: "control:3000", "cf-access-jwt-assertion": jwt("whatever") };
+    const before = await app.request(`/auth/cf-access/${appId}`, { headers: host });
+    expect(before.status).toBe(503);
+    expect(await before.text()).toContain("not set up");
+    await reconcileCloudflare({
+      api: fake, docker: new FakeCfDocker(), domains: [{ zoneId: "z1", name: "example.app", roles: ["dashboard", "apps"] }], dashboardHost: "runway.example.app",
+      apps: [getApp(appId)!], tunnelId: "tun-1", tunnelToken: "tok", access: { emailDomains: ["example.org"], allowedIdps: [] },
+    });
+    expect((await app.request(`/auth/cf-access/${appId}`, { headers: host })).status).toBe(403);
+  });
+
+  it("a failing Access step leaves no way in that is open: routes stay closed, and the way in is not opened before it", async () => {
+    turnOn();
+    fake.createAccessApp = async () => { throw new Error("rate limited"); };
+    const res = await reconcileCloudflare({
+      api: fake, docker: new FakeCfDocker(), domains: [{ zoneId: "z1", name: "example.app", roles: ["dashboard", "apps"] }], dashboardHost: "runway.example.app",
+      apps: [getApp(appId)!], tunnelId: "tun-1", tunnelToken: "tok", access: { emailDomains: ["example.org"], allowedIdps: [] },
+    });
+    expect(res.errors.join(" ")).toContain("access");
+    expect(appRouteNeedsCfAccess(appId)).toBe(true);
+    const r = await app.request(`/auth/cf-access/${appId}`, { headers: { host: "control:3000", "cf-access-jwt-assertion": jwt("x") } });
+    expect(r.status).toBe(503);
+  });
+
+  it("an app none of whose hosts is inside a managed domain has no Access application to wait for", () => {
+    turnOn();
+    updateApp(appId, { domain: "leden.elsewhere.net" } as never);
+    try {
+      expect(appRouteNeedsCfAccess(appId)).toBe(false);
+    } finally {
+      updateApp(appId, { domain: "leden.example.app" } as never);
+    }
   });
 
   it("making the app public removes its Access application and the check", async () => {
@@ -196,7 +238,7 @@ describe("REST: /app/access and /cloudflare", () => {
     turnOn();
     expect(await (await api("GET", "/app/access", "key")).json()).toMatchObject({ access: true, cloudflare_enabled: true });
     expect((await api("PUT", "/app/access", "key", { enabled: false })).status).toBe(403);
-    expect((await api("PUT", "/app/access", "key", { allowed_email_domains: ["example.com"] })).status).toBe(200);
+    expect((await api("PUT", "/app/access", "key", { allowed_email_domains: ["example.org"] })).status).toBe(200);
     expect((await api("PUT", "/app/access", "key", { allowed_email_domains: ["bad"] })).status).toBe(400);
     expect(await (await api("PUT", "/app/access", "admin", { enabled: false })).json()).toMatchObject({ access: false });
   });
@@ -215,5 +257,47 @@ describe("REST: /app/access and /cloudflare", () => {
   it("with Cloudflare off the domain routes answer 409", async () => {
     expect((await api("PUT", "/cloudflare/domains/x.app", "admin", { roles: ["own"] })).status).toBe(409);
     expect((await api("POST", "/cloudflare/sync", "admin", {})).status).toBe(409);
+  });
+});
+
+describe("who may widen the e-mail domains of an app", () => {
+  const keyPut = (body: unknown) =>
+    app.request("/api/v1/app/access", { method: "PUT", headers: { authorization: `Bearer ${appKey}`, "content-type": "application/json", "x-runway-app": appId }, body: JSON.stringify(body) });
+
+  it("the app's own key cannot add gmail.com or any domain outside the instance list, but may narrow", async () => {
+    turnOn();
+    const gmail = await keyPut({ enabled: true, allowed_email_domains: ["gmail.com"] });
+    expect(gmail.status).toBe(403);
+    expect(((await gmail.json()) as { code: string }).code).toBe("public_mail");
+    const outside = await keyPut({ enabled: true, allowed_email_domains: ["partner.example.net"] });
+    expect(outside.status).toBe(403);
+    expect(((await outside.json()) as { code: string }).code).toBe("not_allowed");
+    expect(getApp(appId)?.cf_access_domains).toBeNull(); // nothing was stored
+    const narrow = await keyPut({ enabled: true, allowed_email_domains: ["example.org"] });
+    expect(narrow.status).toBe(200);
+    expect(getApp(appId)?.cf_access_domains).toBe("example.org");
+  });
+
+  it("an administrator's token can go beyond the list, but not to a public mail domain", async () => {
+    turnOn();
+    expect((await api("PUT", "/app/access", "admin", { enabled: true, allowed_email_domains: ["partner.example.net"] })).status).toBe(200);
+    expect(getApp(appId)?.cf_access_domains).toBe("partner.example.net");
+    expect((await api("PUT", "/app/access", "admin", { enabled: true, allowed_email_domains: ["gmail.com"] })).status).toBe(403);
+    expect(getApp(appId)?.cf_access_domains).toBe("partner.example.net");
+    // and the owner can keep what the administrator chose, but not add to it
+    expect((await keyPut({ enabled: true, allowed_email_domains: ["partner.example.net"] })).status).toBe(200);
+    expect((await keyPut({ enabled: true, allowed_email_domains: ["partner.example.net", "other.example.net"] })).status).toBe(403);
+  });
+
+  it("the dashboard form says the same, in words, for the owner and the admin", async () => {
+    turnOn();
+    expect(loc(await post("bob", `/apps/${appId}/cf-access`, { enabled: "1", domains: "gmail.com" }))).toContain("error=cf_domains_public_mail");
+    expect(loc(await post("bob", `/apps/${appId}/cf-access`, { enabled: "1", domains: "partner.example.net" }))).toContain("error=cf_domains_not_allowed");
+    expect(getApp(appId)?.cf_access_domains).toBeNull();
+    expect(loc(await post("bob", `/apps/${appId}/cf-access`, { enabled: "1", domains: "example.org" }))).toContain("saved=1");
+    expect(loc(await post("root", `/apps/${appId}/cf-access`, { enabled: "1", domains: "partner.example.net" }))).toContain("saved=1");
+    expect(loc(await post("root", `/apps/${appId}/cf-access`, { enabled: "1", domains: "outlook.com" }))).toContain("cf_domains_public_mail");
+    const page = await (await app.request(`/apps/${appId}?error=cf_domains_public_mail`, { headers: { cookie: `runway_session=${sessions.root}` } })).text();
+    expect(page).toContain("public mail domain");
   });
 });

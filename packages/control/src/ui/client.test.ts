@@ -32,7 +32,7 @@ describe("dashboard client script", () => {
     const { ctx, listeners } = stubWindow(open);
     vm.runInContext(CLIENT_JS, ctx);
     let prevented = false;
-    for (const f of listeners["htmx:beforeRequest"] ?? []) f({ detail: { elt: { id } }, preventDefault: () => (prevented = true) });
+    for (const f of listeners["htmx:beforeRequest"] ?? []) f({ detail: { elt: { id }, requestConfig: { verb: "get", path: "/partials/apps" } }, preventDefault: () => (prevented = true) });
     return prevented;
   };
   it("skips the 5s apps poll while a row menu or the delete dialog is open", () => {

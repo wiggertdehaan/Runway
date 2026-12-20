@@ -367,3 +367,84 @@ describe("the dashboard", () => {
     expect(await page("/domains")).toContain("The redirector container holds ports 80 and 443");
   });
 });
+
+describe("old names are held to the same reservations as custom domains", () => {
+  const asMember = (host: string) =>
+    app.request("/api/v1/app/old-names", { method: "PUT", headers: { authorization: `Bearer ${appKey}`, "content-type": "application/json" }, body: JSON.stringify({ host }) });
+
+  it("nothing under the dashboard host, for anybody; the base domain itself, for anybody", async () => {
+    const { setSetting } = await import("../db/settings.js");
+    setSetting("base_domain", "apps.example.org");
+    for (const host of ["runway.example.app", "login.runway.example.app", "a.b.runway.example.app"]) {
+      expect(((await json(await asMember(host))) as { code: string }).code, host).toBe("reserved");
+      expect(((await json(await api("PUT", "/app/old-names", { host }))) as { code: string }).code, `${host} (admin)`).toBe("reserved");
+    }
+    expect(((await json(await api("PUT", "/app/old-names", { host: "apps.example.org" }))) as { code: string }).code).toBe("reserved");
+  });
+
+  it("below the base domain only an administrator may park a name", async () => {
+    const { setSetting } = await import("../db/settings.js");
+    setSetting("base_domain", "apps.example.org");
+    for (const host of ["crm.apps.example.org", "login.apps.example.org", "x.y.apps.example.org"]) {
+      const r = await asMember(host);
+      expect(r.status, host).toBe(400);
+      expect(((await json(r)) as { code: string }).code).toBe("reserved");
+    }
+    expect(listOldNamesForApp(appId)).toEqual([]);
+    expect((await api("PUT", "/app/old-names", { host: "previous.apps.example.org" })).status).toBe(200); // an admin may: a name the app had before a rename
+    expect(listOldNamesForApp(appId).map((n) => n.host)).toEqual(["previous.apps.example.org"]);
+    // names in another zone are fine for the owner
+    expect((await asMember("old.example.net")).status).toBe(200);
+  });
+
+  it("the dashboard form follows the same rule", async () => {
+    const { createSession } = await import("../db/sessions.js");
+    const { setSetting } = await import("../db/settings.js");
+    setSetting("base_domain", "apps.example.org");
+    const bob = await createUser("memberbob", "pw-bob-12345678", "member");
+    const own = createApp({ id: bob.id, username: "memberbob" });
+    updateApp(own.id, { name: "Mine", runtime: "node", port: 3000, domain: "mine.apps.example.org" } as never);
+    const tok = createSession(bob.id).token;
+    const r = await app.request(`/apps/${own.id}/old-names`, {
+      method: "POST",
+      headers: { cookie: `runway_session=${tok}; runway_csrf=c`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ _csrf: "c", host: "crm.apps.example.org" }).toString(),
+    });
+    expect(r.headers.get("location")).toContain("old_name_error=reserved");
+  });
+});
+
+describe("syncing old names leaves maintenance routes alone", () => {
+  it("a stopped or quarantined app keeps its maintenance route; a running one is rewritten", async () => {
+    const { writeFile, readFile } = await import("node:fs/promises");
+    const MAINT = "# maintenance route written by lifecycle/quarantine\nhttp: {}\n";
+    const file = join(GATEWAY, `${appId}.yml`);
+    for (const status of ["stopped", "quarantined"]) {
+      updateApp(appId, { status } as never);
+      await writeFile(file, MAINT);
+      await syncOldNames({ docker: rd });
+      expect(await readFile(file, "utf8"), status).toBe(MAINT);
+    }
+    updateApp(appId, { status: "running" } as never);
+    await writeFile(file, MAINT);
+    await syncOldNames({ docker: rd });
+    expect(await readFile(file, "utf8")).toContain(`app-${appId}`); // the live route is written again
+  });
+});
+
+describe("renaming an app updates where its old names point", () => {
+  it("POST /app/configure runs the sync even when the app was never deployed (no route file)", async () => {
+    const { setSetting } = await import("../db/settings.js");
+    const { rm } = await import("node:fs/promises");
+    setSetting("base_domain", "example.app");
+    await rm(join(GATEWAY, `${appId}.yml`), { force: true });
+    await api("PUT", "/app/old-names", { host: "before.example.net" });
+    expect(JSON.stringify(routesFile())).toContain("https://locatie.example.app$1");
+    const r = await api("POST", "/app/configure", { name: "Plaats", runtime: "node" });
+    expect(r.status).toBe(200);
+    expect(getApp(appId)?.domain).toBe("plaats.example.app");
+    expect(JSON.stringify(routesFile())).toContain("https://plaats.example.app$1");
+    expect(JSON.stringify(routesFile())).not.toContain("locatie.example.app$1");
+    updateApp(appId, { domain: "locatie.example.app" } as never);
+  });
+});

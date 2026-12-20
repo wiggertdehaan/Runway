@@ -89,11 +89,15 @@ beforeEach(() => {
 function call(token: string, method: string, path: string, opts: { app?: string; body?: unknown; query?: string } = {}) {
   const headers: Record<string, string> = { authorization: `Bearer ${token}` };
   if (opts.app) headers["x-runway-app"] = opts.app;
-  if (opts.body !== undefined) headers["content-type"] = "application/json";
+  const text = opts.body === undefined ? undefined : JSON.stringify(opts.body);
+  if (text !== undefined) {
+    headers["content-type"] = "application/json";
+    headers["content-length"] = String(Buffer.byteLength(text));
+  }
   return app.request(`/api/v1${path}${opts.query ?? ""}`, {
     method,
     headers,
-    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+    body: text,
   });
 }
 const json = async (r: Response) => (await r.json()) as any;

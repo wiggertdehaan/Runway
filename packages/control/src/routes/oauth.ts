@@ -33,7 +33,9 @@ import { getPolicy } from "../db/twofa-policy.js";
 import { sessionCompliant, ssoNeedsTotpStep } from "../auth/twofa-policy.js";
 import { createSsoTicket, redeemSsoTicket, createSsoSession, getSsoSession } from "../db/sso-sessions.js";
 import { getUser } from "../db/users.js";
-import { createOAuthFlow, takeOAuthFlow, hashSessionToken } from "../db/oauth-flows.js";
+import { createOAuthFlow, takeOAuthFlow, hashSessionToken, OAuthFlowLimitError } from "../db/oauth-flows.js";
+import { getClientIp, isRateLimited, recordFailedAttempt } from "../middleware/rate-limit.js";
+import { sourceKey } from "../util/ip-key.js";
 import {
   LOGIN_RETURN_COOKIE,
   PREAUTH_COOKIE,
@@ -63,6 +65,9 @@ export const oauthRoutes = new Hono();
 // verifier, return path, account to link). `__Host-` over HTTPS, so a sibling
 // subdomain cannot plant it; see db/oauth-flows.ts.
 export const FLOW_COOKIE = "runway_oauth";
+/** Starts of a sign-in per source and window. */
+export const OAUTH_START_MAX = 20;
+export const OAUTH_START_WINDOW_MS = 60 * 1000;
 
 function dashboardOrigin(): string {
   const domain = process.env.DASHBOARD_DOMAIN;
@@ -106,7 +111,9 @@ function beginAuth(c: any, provider: OAuthProvider, returnTo: string, link?: { u
   const nonce = generateNonce();
   const pkce = generatePkcePair();
 
-  const flowId = createOAuthFlow({
+  let flowId: string;
+  try {
+    flowId = createOAuthFlow({
     provider: provider.name,
     state,
     nonce,
@@ -116,7 +123,11 @@ function beginAuth(c: any, provider: OAuthProvider, returnTo: string, link?: { u
     // from anything the browser sends back later.
     linkUserId: link?.userId ?? null,
     sessionToken: link?.sessionToken ?? null,
-  });
+    });
+  } catch (err) {
+    if (err instanceof OAuthFlowLimitError) return c.text("Too many sign-ins are in progress. Try again in a few minutes.", 503, { "Retry-After": "300" });
+    throw err;
+  }
   setHostCookie(c, FLOW_COOKIE, flowId, 300);
 
   const url = buildAuthUrl(provider, config.clientId, callbackUrl(provider), {
@@ -129,7 +140,16 @@ function beginAuth(c: any, provider: OAuthProvider, returnTo: string, link?: { u
 
 function startHandler(provider: OAuthProvider) {
   // S17: only a relative path or one of our own hosts survives.
-  return (c: any) => beginAuth(c, provider, safeReturn(c.req.query("return_to")));
+  return (c: any) => {
+    // Every start writes a row and costs a redirect to the provider, and needs no sign-in: limit it per source
+    // (an IPv6 range counts as one source), like the login form.
+    const key = `oauth:${sourceKey(getClientIp(c))}`;
+    if (isRateLimited(key, OAUTH_START_MAX, OAUTH_START_WINDOW_MS)) {
+      return c.text("Too many sign-in attempts. Try again in a minute.", 429, { "Retry-After": "60" });
+    }
+    recordFailedAttempt(key, OAUTH_START_WINDOW_MS);
+    return beginAuth(c, provider, safeReturn(c.req.query("return_to")));
+  };
 }
 
 /**

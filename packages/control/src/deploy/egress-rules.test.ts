@@ -209,7 +209,68 @@ describe("scripts/egress-rules.sh", () => {
     run(["apply"]);
     const s = run(["status"]);
     expect(s.code).toBe(0);
-    expect(s.out).toContain("forward rules: installed");
+    expect(s.out).toContain("forward rules:  installed");
+  });
+
+  describe("status says in words what is and is not covered", () => {
+    const FAKE_SYSTEMCTL = `#!/usr/bin/env bash
+echo "systemctl $*" >> "$FAKE_IPT_STATE/systemctl.log"
+[ "$1" = "is-enabled" ] && [ "\${FAKE_UNIT_ENABLED:-0}" != "1" ] && exit 1
+exit 0
+`;
+    const fakeDocker = (ipv6: string) => `#!/usr/bin/env bash
+[ "$1" = "info" ] && echo "${ipv6}" && exit 0
+exit 1
+`;
+    const withTools = (opts: { unit: boolean; dockerIpv6?: string }) => {
+      writeFileSync(join(bin, "systemctl"), FAKE_SYSTEMCTL);
+      chmodSync(join(bin, "systemctl"), 0o755);
+      if (opts.dockerIpv6 !== undefined) {
+        writeFileSync(join(bin, "docker"), fakeDocker(opts.dockerIpv6));
+        chmodSync(join(bin, "docker"), 0o755);
+      }
+      return { RUNWAY_EGRESS_SYSTEMCTL: join(bin, "systemctl"), FAKE_UNIT_ENABLED: opts.unit ? "1" : "0" };
+    };
+
+    it("not installed: the first line says the apps CAN reach the metadata address, and what to run", () => {
+      const r = run(["status"], withTools({ unit: false }));
+      expect(r.code).toBe(1);
+      expect(r.out.split("\n")[0]).toMatch(/^EGRESS RULES: NOT ACTIVE\. .*CAN reach the cloud metadata address/);
+      expect(r.out).toContain("enable");
+      expect(r.out).toContain("forward rules:  NOT installed");
+    });
+
+    it("installed: the first line says so for IPv4, and the details follow", () => {
+      run(["apply"]);
+      const r = run(["status"], withTools({ unit: true }));
+      expect(r.code).toBe(0);
+      expect(r.out.split("\n")[0]).toMatch(/^EGRESS RULES: ACTIVE \(IPv4\)\./);
+      expect(r.out).toContain("--- RUNWAY-EGRESS");
+    });
+
+    it("says whether the rules survive a reboot: only with the systemd unit enabled", () => {
+      run(["apply"]);
+      expect(run(["status"], withTools({ unit: true })).out).toContain("after a reboot: YES");
+      const no = run(["status"], withTools({ unit: false })).out;
+      expect(no).toContain("after a reboot: NO");
+      expect(no).toContain("enable");
+    });
+
+    it("always says that IPv6 is not filtered, and what Docker's IPv6 setting means", () => {
+      run(["apply"]);
+      const base = run(["status"], withTools({ unit: true }));
+      expect(base.out).toContain("IPv6:           NOT FILTERED");
+      const on = run(["status"], withTools({ unit: true, dockerIpv6: "true" })).out;
+      expect(on).toContain("Docker has IPv6 ENABLED");
+      expect(on).toContain("unfiltered");
+      expect(run(["status"], withTools({ unit: true, dockerIpv6: "false" })).out).toContain("no IPv6 route");
+    });
+
+    it("is honest without systemd: no claim about the next boot", () => {
+      run(["apply"]);
+      const r = run(["status"], { RUNWAY_EGRESS_SYSTEMCTL: "no-such-systemctl" });
+      expect(r.out).toContain("after a reboot: NO (no systemd here)");
+    });
   });
 
   it("remove is the rollback: everything it made is gone, nothing else is touched, and it can run twice", () => {

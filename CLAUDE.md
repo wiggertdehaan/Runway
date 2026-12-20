@@ -876,6 +876,32 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
   carries, except our own words and plain-looking names; a tool that returns server data it does not
   know the shape of must use it.
 
+### Re-review fixes (security series F)
+- **One host normalisation**: `normalizeHost`/`requestHost` (`auth/forward-auth.ts`, `middleware/internal-routes.ts`):
+  lower case, no port, no trailing dots. Every host check uses it, `cfAccessGuard` included.
+- **The audit never reads what it was not told the size of** (`middleware/api-audit.ts`: not the deploy upload, only
+  a body that announces at most 64 KB).
+- **Cloudflare fails closed**: reconcile does Access first, then ingress and DNS; an app with a host in a managed
+  domain always has the Access check in its route and `/auth/cf-access` answers 503 until the application exists
+  (`cloudflare/enforce.ts`). An app's own e-mail domains may only narrow the instance list
+  (`cloudflare/access-domains.ts`), public mail domains are refused for everybody.
+- **CF-Connecting-IP is believed only for requests from the cloudflared container** (`cloudflare/peer.ts`: last
+  X-Forwarded-For entry = a cloudflared address read from Docker after every reconcile). "Ports closed" is a
+  statement; Settings and Domains warn when the gateway still publishes 80/443 (`checkGatewayPorts`).
+- Old names: same reservations as custom domains (below the base domain only an administrator), the sync uses
+  `needsRouteRefresh`, a rename runs `syncOldNames`.
+- `runway_pull` (`packages/mcp/src/pull.ts`): no agent instruction files (CLAUDE.md, AGENTS.md, ...), no
+  credential/shell folders, target folder bounded (`refusePullTarget`), file names fenced.
+- A Dockerfile may only name Docker's own `# syntax=` frontend (`deploy/preflight.ts` `assertNoCustomSyntax`).
+- Starting an OAuth sign-in is rate limited per source and `oauth_flows` is capped (5000).
+- The env reveal needs `X-Requested-With: runway` and same-origin, and audits at most once a minute.
+- **Every changing dashboard route is audited** (own `logAudit` or a rule in `util/dashboard-audit.ts`);
+  `routes/dashboard-audit-coverage.test.ts` fails for a new route that is neither.
+- htmx: only GET `/partials/...` and `/apps/<id>/rebuild-status` may run (`ui/client.ts`, "htmx hardening").
+  Known limit: HTML that someone manages to inject still gets a CSRF field in a plain `<form>` (needs a click;
+  CSP `form-action` is `'self'`).
+- `egress-rules.sh status` starts with ACTIVE / NOT ACTIVE and says what is not covered (IPv6, reboot).
+
 ## Migrations
 
 `packages/control/src/db/index.ts` runs `migrate()` on startup. It

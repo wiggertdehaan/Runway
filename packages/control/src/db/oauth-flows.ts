@@ -13,6 +13,15 @@ import { db } from "./index.js";
  */
 
 export const OAUTH_FLOW_TTL_MS = 5 * 60 * 1000;
+/** Most flows in progress at once (each lives five minutes): the table cannot be filled from outside. */
+export const MAX_OAUTH_FLOWS = 5000;
+
+export class OAuthFlowLimitError extends Error {
+  constructor() {
+    super("Too many sign-ins in progress");
+    this.name = "OAuthFlowLimitError";
+  }
+}
 
 export interface OAuthFlow {
   id: string;
@@ -44,6 +53,8 @@ export function createOAuthFlow(input: {
   db.prepare(
     `DELETE FROM oauth_flows WHERE expires_at <= ?`
   ).run(Date.now());
+  const open = (db.prepare(`SELECT COUNT(*) AS n FROM oauth_flows`).get() as { n: number }).n;
+  if (open >= MAX_OAUTH_FLOWS) throw new OAuthFlowLimitError();
   db.prepare(
     `INSERT INTO oauth_flows (id, provider, state, nonce, verifier, return_to, link_user_id, session_hash, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`

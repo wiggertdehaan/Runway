@@ -186,7 +186,7 @@ sudo /opt/runway/scripts/egress-rules.sh plan      # show what it would do, chan
 sudo /opt/runway/scripts/egress-rules.sh enable    # apply now AND after every reboot / Docker restart (systemd unit)
 sudo /opt/runway/scripts/egress-rules.sh disable   # stop the unit, remove it and the rules
 sudo /opt/runway/scripts/egress-rules.sh apply     # install the rules for now only (safe to repeat)
-sudo /opt/runway/scripts/egress-rules.sh status
+sudo /opt/runway/scripts/egress-rules.sh status     # first line: ACTIVE or NOT ACTIVE, then reboot survival and IPv6
 sudo /opt/runway/scripts/egress-rules.sh remove    # roll back
 sudo /opt/runway/scripts/egress-rules.sh persist   # only print that systemd unit
 ```
@@ -196,7 +196,7 @@ Options: `--allow-net 10.20.0.0/24` lets apps reach a private destination after 
 address. The rules live in the kernel only, so they are gone after a reboot unless the unit is
 installed (`enable`; the options you pass are written into it). After `apply`, check from an app container
 that DNS and the internet still work and that the metadata address does not answer.
-The rules cover IPv4. The installer runs `enable` on a new installation; `RUNWAY_EGRESS=0` skips it, `RUNWAY_EGRESS=1` also does it on an update. On a host without systemd it falls back to `apply` and says the rules will not survive a reboot. Check after a reboot with `status`.
+**The rules cover IPv4 only.** Nothing filters IPv6: if Docker has IPv6 enabled on the host, app containers can reach IPv6 destinations (including IPv6 addresses inside your network) unfiltered. `egress-rules.sh status` says whether the rules are active, whether they survive a reboot (the systemd unit) and what Docker's IPv6 setting is; run it after every reboot of an older server. Turning the rules on for a server that was installed before they were the default is a step on that server (`egress-rules.sh enable`), Runway does not do it for you. The installer runs `enable` on a new installation; `RUNWAY_EGRESS=0` skips it, `RUNWAY_EGRESS=1` also does it on an update. On a host without systemd it falls back to `apply` and says the rules will not survive a reboot.
 
 ## API and MCP only with a Cloudflare service token (optional)
 

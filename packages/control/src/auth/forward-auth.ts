@@ -25,7 +25,8 @@ export type ForwardAuthDecision =
 /** Lowercase, drop a port and a trailing dot so host comparisons are stable. */
 export function normalizeHost(raw: string | undefined | null): string {
   if (!raw) return "";
-  return raw.trim().toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+  // port off, then every trailing dot ("dash.example.org.:443" is the same host as "dash.example.org")
+  return raw.trim().toLowerCase().replace(/:\d+$/, "").replace(/\.+$/, "");
 }
 
 export function decideForwardAuth(input: {

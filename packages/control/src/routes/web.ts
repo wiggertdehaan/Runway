@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { checkGatewayPorts, portsClosedWarning } from "../cloudflare/peer.js";
+import { checkAppAccessDomains } from "../cloudflare/access-domains.js";
 import { dashboardAuditEntry } from "../util/dashboard-audit.js";
 import { USERNAME_HINT, isValidUsername } from "../util/username.js";
 import { SERVICE_TOKEN_NAME } from "../cloudflare/api.js";
@@ -472,6 +474,7 @@ function layout(
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <meta name="color-scheme" content="light dark" />
+        <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"historyCacheSize":0,"includeIndicatorStyles":false}' />
         <title>${pageTitle(title, inst.name)}</title>
         ${raw(faviconLink)}
         <script>${raw(PREPAINT_JS)}</script>
@@ -892,7 +895,7 @@ webRoutes.use("/apps/*", requireSession);
 webRoutes.use("/apps/:id", requireAppAccess);
 webRoutes.use("/apps/:id/*", requireAppAccess);
 // Form changes that have no audit line of their own are logged here (field names, never values).
-webRoutes.use("/apps/:id/*", async (c, next) => {
+async function auditDashboardChange(c: Context<WebEnv>, next: Next) {
   const parsed =
     c.req.method === "POST" && (c.req.header("content-type") ?? "").includes("application/x-www-form-urlencoded")
       ? ((await c.req.parseBody().catch(() => null)) as Record<string, unknown> | null)
@@ -901,7 +904,8 @@ webRoutes.use("/apps/:id/*", async (c, next) => {
   const user = c.get("user");
   const entry = user ? dashboardAuditEntry(c.req.method, c.req.path, parsed, c.res.status) : null;
   if (entry && user) logAudit(user.id, user.username, entry.action, { detail: entry.detail });
-});
+}
+webRoutes.use("/apps/:id/*", auditDashboardChange);
 // An app in the trash can only be restored or removed for good: every other
 // /apps/:id page or action goes back to the list.
 webRoutes.use("/apps/:id", trashGuard);
@@ -914,6 +918,9 @@ webRoutes.use("/settings", requireSession);
 webRoutes.use("/settings/*", requireSession);
 webRoutes.use("/settings", requireAdmin);
 webRoutes.use("/settings/*", requireAdmin);
+// After the admin check: a refused request writes no "changed" line.
+webRoutes.use("/settings", auditDashboardChange);
+webRoutes.use("/settings/*", auditDashboardChange);
 webRoutes.use("/domains", requireSession);
 webRoutes.use("/domains/*", requireSession);
 webRoutes.use("/domains", requireAdmin);
@@ -2086,7 +2093,7 @@ webRoutes.get("/apps/:id", async (c) => {
           <button type="button" class="ghost" style="padding:0.15rem 0.4rem;font-size:0.7rem;margin-left:0.25rem" data-toggle-secret data-url="/apps/${encodeURIComponent(app.id)}/env/${encodeURIComponent(key)}/value">Show</button>
         </td>
         <td style="padding:0.5rem 0.75rem">
-          <form method="POST" action="/apps/${encodeURIComponent(app.id)}/env/${encodeURIComponent(key)}/delete" style="margin:0">
+          <form method="POST" action="/apps/${encodeURIComponent(app.id)}/env/${encodeURIComponent(key)}/delete" style="margin:0" data-confirm="Delete ${escapeHtml(key)}? The app loses it at its next deploy; the value cannot be recovered.">
             <button class="danger" type="submit" style="padding:0.25rem 0.5rem;font-size:0.75rem">Delete</button>
           </form>
         </td>
@@ -2423,7 +2430,7 @@ webRoutes.post("/apps/:id/old-names", async (c) => {
   const app = getApp(c.req.param("id"));
   if (!app) return c.redirect("/");
   const body = await c.req.parseBody();
-  const done = await saveOldName(app, String(body["host"] ?? ""), body["serve"] === "1" ? "serve" : "redirect");
+  const done = await saveOldName(app, String(body["host"] ?? ""), body["serve"] === "1" ? "serve" : "redirect", { admin: isAdmin(user) });
   if (!done.ok) return c.redirect(`/apps/${encodeURIComponent(app.id)}?old_name_error=${done.error}#old-names`);
   logAudit(user.id, user.username, "old_name_saved", { detail: `app=${app.id} host=${done.host}${body["serve"] === "1" ? " mode=serve" : ""}` });
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1#old-names`);
@@ -2486,6 +2493,9 @@ webRoutes.get("/apps/:id/source", async (c) => {
     return c.redirect(`/apps/${encodeURIComponent(app.id)}?error=no_source#deploys`);
   }
   const base = slugify(app.name ?? app.id) || app.id;
+  // Reading the source is as sensitive as it is through the API (AUDITED_READS there): who took it, and when.
+  const user = c.get("user");
+  logAudit(user.id, user.username, "source_downloaded", { detail: `app=${app.id} ${suffix}` });
   c.header("Content-Type", "application/x-tar");
   c.header("Content-Length", String(ref.bytes));
   c.header("Content-Disposition", `attachment; filename="${base}-${suffix}.tar"`);
@@ -2640,6 +2650,9 @@ webRoutes.post("/apps/:id/cf-access", async (c) => {
   const typed = String(body["domains"] ?? "").split(/[\s,;]+/).filter(Boolean);
   const domains = parseEmailDomains(typed.join(","));
   if (domains.length !== typed.length) return c.redirect(`/apps/${encodeURIComponent(app.id)}?error=cf_domains#cloudflare`);
+  // The app's own list may only narrow the instance list; widening it, and any public mail domain, is refused.
+  const allowed = checkAppAccessDomains(domains, { isAdmin: isAdmin(user), current: parseEmailDomains(app.cf_access_domains ?? "") });
+  if (!allowed.ok) return c.redirect(`/apps/${encodeURIComponent(app.id)}?error=cf_domains_${allowed.error}#cloudflare`);
   updateApp(app.id, { cf_access: wantOn ? 1 : 0, cf_access_domains: domains.join(",") || null });
   logAudit(user.id, user.username, "app_cf_access_changed", {
     detail: `app=${app.id} access=${wantOn ? "on" : "off (public)"} domains=${domains.join(",") || "inherited"}`,
@@ -2694,16 +2707,40 @@ webRoutes.post("/apps/:id/description", async (c) => {
  * read by an extension or a screen-share): they are fetched here when somebody asks, and the request is
  * audited (key name only). requireAppAccess has already limited /apps/:id/* to admins and the app's owner.
  */
+const envRevealSeen = new Map<string, number>();
+/** One audit line per person, app and variable per minute: a reveal is recorded, a loop of them is not a flood. */
+function shouldAuditEnvReveal(userId: string, appId: string, key: string, now = Date.now()): boolean {
+  const k = `${userId}|${appId}|${key}`;
+  const last = envRevealSeen.get(k);
+  if (last !== undefined && now - last < 60_000) return false;
+  if (envRevealSeen.size >= 2000) {
+    for (const [kk, t] of envRevealSeen) if (now - t >= 60_000) envRevealSeen.delete(kk);
+    if (envRevealSeen.size >= 2000) envRevealSeen.clear();
+  }
+  envRevealSeen.set(k, now);
+  return true;
+}
+
 webRoutes.get("/apps/:id/env/:key/value", (c) => {
   const user = c.get("user");
   const app = getApp(c.req.param("id"));
   if (!app) return c.json({ error: "not found" }, 404);
-  // A page of another site must not be able to read it, even with our cookie (SameSite already says no).
-  if (c.req.header("sec-fetch-site") === "cross-site") return c.json({ error: "forbidden" }, 403);
+  // Only our own page, by its own request. A page of an app on a sister subdomain is "same-site" and the Lax
+  // cookie goes along with its fetch, so SameSite alone does not stop it: it could make the browser of an
+  // administrator ask here in a loop and fill the audit log with lines in that person's name. A custom header
+  // cannot be added to a cross-origin request without a preflight that this route never answers, and the
+  // browser says where the request came from.
+  const site = c.req.header("sec-fetch-site");
+  if ((site !== undefined && site !== "same-origin") || c.req.header("x-requested-with") !== "runway") {
+    return c.json({ error: "forbidden" }, 403);
+  }
   const key = c.req.param("key");
   const env = getEnvVars(app.id);
   if (!Object.prototype.hasOwnProperty.call(env, key)) return c.json({ error: "not found" }, 404);
-  logAudit(user.id, user.username, "env_value_shown", { detail: `app=${app.id} key=${key}` });
+  // After the checks above, and at most once a minute per person, app and variable.
+  if (shouldAuditEnvReveal(user.id, app.id, key)) {
+    logAudit(user.id, user.username, "env_value_shown", { detail: `app=${app.id} key=${key}` });
+  }
   return c.json({ value: env[key] }, 200, { "Cache-Control": "no-store" });
 });
 
@@ -3133,7 +3170,8 @@ webRoutes.post("/users/:id/2fa/unlock", (c) => {
 
 // ── Settings ─────────────────────────────────────────────
 
-webRoutes.get("/settings", (c) => {
+webRoutes.get("/settings", async (c) => {
+  const portsWarning = isCfEnabled() ? portsClosedWarning(getCfConfig().originLocked, await checkGatewayPorts()) : null;
   const user = c.get("user");
   const baseDomain = getSetting("base_domain") ?? "";
   const webhookUrl = getSetting("webhook_url") ?? "";
@@ -3337,6 +3375,7 @@ webRoutes.get("/settings", (c) => {
 
           ${renderCloudflareCard(getCfConfig(), {
             error: cfErrorFromQuery(error),
+            portsWarning,
             test: c.req.query("cf_test") ? cfTestText(c.req.query("cf_test")!) : null,
             serviceToken: (() => {
               const raw = peekKey(CF_SERVICE_REVEAL, user.id);
@@ -3483,6 +3522,7 @@ webRoutes.get("/domains", async (c) => {
         tunnelId,
         tunnelRunning,
         actions,
+        portsWarning: portsClosedWarning(getCfConfig().originLocked, await checkGatewayPorts()),
         oldNames: renderOldNamesOverview({
           rows: listOldNames().flatMap((n) => {
             const a = getApp(n.app_id);

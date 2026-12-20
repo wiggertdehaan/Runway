@@ -1,4 +1,5 @@
 import type { Context, Next } from "hono";
+import { isDeployUpload } from "./body-limit.js";
 import { matchedRoutes, routePath } from "hono/route";
 import { logApiAudit } from "../db/audit.js";
 import { getClientIp } from "./rate-limit.js";
@@ -75,8 +76,11 @@ function finalHandlerParams(c: Context<ApiEnv>): Record<string, string> {
   }
 }
 
-/** Largest JSON body the middleware looks at to name the fields. */
-const MAX_INSPECT_BYTES = 1_000_000;
+/**
+ * Largest JSON body the middleware looks at to name the fields: a few KB is plenty for the names of the
+ * fields. Bigger, or of unknown size, is not read here at all.
+ */
+export const MAX_INSPECT_BYTES = 64 * 1024;
 
 export async function apiAudit(c: Context<ApiEnv>, next: Next) {
   const method = c.req.method;
@@ -84,14 +88,15 @@ export async function apiAudit(c: Context<ApiEnv>, next: Next) {
 
   // Name the fields before the handler runs. Hono caches the parsed body,
   // so the handler's own c.req.json() gets the same object. The deploy
-  // upload is a tar and is never read here.
+  // upload is never read here (it is exempt from the global body limit, so reading it would
+  // be reading without a limit), and neither is a body that does not announce its size or
+  // announces more than a few KB: the audit must not be a way to make control read
+  // gigabytes into memory.
   let fields = "";
-  if (mutating) {
+  if (mutating && !isDeployUpload(method, c.req.path)) {
     const type = c.req.header("content-type") ?? "";
-    // A body that announces a size above the cap is not parsed here. One
-    // without a Content-Length is bounded by the global body limit
-    // (middleware/body-limit.ts), which cuts the stream off at 1 MB.
-    const length = Number(c.req.header("content-length") ?? "0");
+    const announced = c.req.header("content-length");
+    const length = announced !== undefined && /^\d{1,12}$/.test(announced.trim()) ? Number(announced) : NaN;
     if (type.includes("application/json") && length <= MAX_INSPECT_BYTES) {
       fields = describeBody(await c.req.json().catch(() => null));
     }

@@ -13,7 +13,7 @@ export type OldNameAction =
   | { ok: true; host: string; sync: OldNameSyncResult }
   | { ok: false; error: OldNameError | "not_found" };
 
-export async function saveOldName(app: App, rawHost: string, mode: OldNameMode): Promise<OldNameAction> {
+export async function saveOldName(app: App, rawHost: string, mode: OldNameMode, opts: { admin?: boolean } = {}): Promise<OldNameAction> {
   const host = normalizeHost(rawHost ?? "");
   const existing = host ? getOldName(host) : undefined;
   if (existing && existing.app_id !== app.id) return { ok: false, error: "conflict" };
@@ -24,7 +24,7 @@ export async function saveOldName(app: App, rawHost: string, mode: OldNameMode):
   if (existing) {
     setOldNameMode(existing.host, app.id, mode);
   } else {
-    const check = validateOldName(rawHost, app);
+    const check = validateOldName(rawHost, app, { admin: opts.admin });
     if (!check.ok) return { ok: false, error: check.error };
     try {
       addOldName(check.host, app.id, mode);
