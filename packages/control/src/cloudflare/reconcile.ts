@@ -131,6 +131,7 @@ export async function reconcileInstance(docker: CloudflaredDocker): Promise<Reco
   });
   // The visitor address from Cloudflare is believed only for requests that came out of this container.
   await refreshCloudflaredAddresses();
+  setSetting("cf_last_sync", JSON.stringify({ at: new Date().toISOString(), errors: result.errors.length }));
   return result;
 }
 

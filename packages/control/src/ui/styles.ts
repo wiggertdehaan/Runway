@@ -525,4 +525,37 @@ const OVERVIEW = String.raw`
 @media (max-width:699px){.ov-figs{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-figs .ov-fig:last-child:nth-child(odd){grid-column:1/-1}.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.ov-stat[data-stat=hits]{grid-column:1/-1}.ov-item{padding:0.7rem 0.85rem}.ov-item .btn-link{width:100%;justify-content:center}}
 `;
 
-export const APP_CSS = [themeCss(), ALIASES, BASE, SHELL, COMPONENTS, OVERVIEW].join("\n");
+
+const CLOUDFLARE = `
+.cf-steps{list-style:none;margin:0.5rem 0 0;padding:0}
+.cf-step{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:0.75rem;align-items:center;padding:0.7rem 0;border-top:1px solid var(--line)}
+.cf-step:first-child{border-top:0}
+.cf-step .health-dot{margin-top:0}
+.health-dot.idle{background:var(--ctl)}
+.cf-step-t{font-weight:600}
+.cf-step-d{color:var(--mu);font-size:0.85rem;overflow-wrap:anywhere}
+.btn-sm{width:auto;min-height:32px;padding:0.3rem 0.8rem;font-size:0.85rem;display:inline-flex;align-items:center;border-radius:var(--r1)}
+.inline-form{display:inline-block;margin:0}
+.badge-ok{background:var(--okbg);color:var(--ok)}
+.badge-warn{background:var(--warnbg);color:var(--warn)}
+.badge-off{background:var(--bg2);color:var(--mu)}
+.badge-info{background:var(--status-info-bg);color:var(--status-info)}
+.role-col{text-align:center!important}
+button[data-save]:disabled{background:var(--bg2);border-color:var(--line);color:var(--mu);cursor:not-allowed;opacity:1}
+.tbl-act{display:flex;gap:0.4rem;justify-content:flex-end;flex-wrap:wrap}
+.cf-tbl td:last-child:has(.tbl-act){white-space:normal}
+@media (max-width:640px){.cf-tbl .tbl-act{flex-direction:column;align-items:stretch;min-width:9rem}.cf-tbl .tbl-act .btn-sm{width:100%;justify-content:center}}
+.apps-tbl .dns-conflict td{background:var(--warnbg)}
+.cf-tbl th,.cf-tbl td{white-space:nowrap}
+.cf-tbl td.cf-target{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.8rem}
+.add-row{display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;margin:0}
+.kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:0.4rem 1.25rem;margin:0.5rem 0 1rem}
+.kv dt{color:var(--mu);font-size:0.85rem}
+.kv dd{margin:0}
+.cf-fields{display:grid;gap:1rem;margin-top:1rem}
+.cf-field label.lbl{display:block;font-weight:600;font-size:0.85rem;margin-bottom:0.25rem}
+.cf-field .hint{margin:0.25rem 0 0}
+.cf-field input[type=text],.cf-field input[type=password],.cf-field textarea{width:100%}
+.cf-rights{margin:0.25rem 0 0 1.25rem;padding:0;color:var(--mu);font-size:0.85rem}
+`;
+export const APP_CSS = [themeCss(), ALIASES, BASE, SHELL, COMPONENTS, OVERVIEW, CLOUDFLARE].join("\n");

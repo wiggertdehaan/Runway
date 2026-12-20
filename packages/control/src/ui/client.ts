@@ -180,6 +180,7 @@ function toggleSecret(btn) {
 //   data-confirm="text"         on a form (submit) or button (click): ask first
 //   data-copy="text"            click copies the text
 //   data-autosubmit             change submits the form
+//   data-dirty (on a form)      its [data-save] button is enabled once a field of the form changes
 //   data-feature-toggle         change greys the card's feature body
 //   data-filter-apps            input filters the app list
 //   data-toggle-secret + data-url  click fetches the value on demand and shows or hides it
@@ -204,6 +205,10 @@ document.addEventListener('change', function(e) {
   if (!t || !t.hasAttribute) return;
   if (t.hasAttribute('data-autosubmit') && t.form) t.form.submit();
   if (t.hasAttribute('data-feature-toggle')) featureToggle(t);
+  if (t.form && t.form.hasAttribute('data-dirty')) {
+    var sb = t.form.querySelector('[data-save]');
+    if (sb) sb.disabled = false;
+  }
 });
 document.addEventListener('input', function(e) {
   var t = e && e.target;

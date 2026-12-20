@@ -278,7 +278,7 @@ import { addCfDomain, getCfDomain, listCfDomains, parseRoles, removeCfDomain, se
 import { desiredHosts, syncDns } from "../cloudflare/dns.js";
 import { getCloudflaredDocker, removeCloudflared, CLOUDFLARED_CONTAINER } from "../cloudflare/cloudflared.js";
 import { reconcileInstance } from "../cloudflare/reconcile.js";
-import { ensureTunnel, getTunnelId } from "../cloudflare/tunnel.js";
+import { ensureTunnel, getTunnelId, tunnelNameFor } from "../cloudflare/tunnel.js";
 import { cloudflareApiFor, cloudflareApiForInstance, getCfConfig, isCfEnabled, saveCfSettings } from "../cloudflare/config.js";
 import { requestHost } from "../middleware/internal-routes.js";
 import { csrfField, injectCsrfFields } from "../middleware/csrf.js";
@@ -3499,7 +3499,14 @@ webRoutes.get("/domains", async (c) => {
   let apiError: string | null = null;
   const tunnelId = getTunnelId();
   let tunnelRunning: boolean | null = null;
+  let connection: { state: "ok" | "bad" | "unknown"; message?: string } = { state: "unknown" };
   if (api) {
+    try {
+      const v = await api.verifyToken();
+      connection = v.ok ? { state: "ok" } : { state: "bad", message: v.message };
+    } catch {
+      connection = { state: "unknown" };
+    }
     try {
       if (tunnelId) tunnelRunning = !!(await (await getCloudflaredDocker()).inspect(CLOUDFLARED_CONTAINER))?.running;
     } catch {
@@ -3519,9 +3526,21 @@ webRoutes.get("/domains", async (c) => {
       renderDomainsPage({
         domains,
         available,
+        connection,
         tunnelId,
+        tunnelName: tunnelId ? tunnelNameFor(process.env.DASHBOARD_DOMAIN) : undefined,
         tunnelRunning,
+        lastSync: (() => {
+          try {
+            const v = JSON.parse(getSetting("cf_last_sync") ?? "null");
+            return v && typeof v.at === "string" ? { at: v.at as string, errors: Number(v.errors) || 0 } : null;
+          } catch {
+            return null;
+          }
+        })(),
         actions,
+        baseDomain: getSetting("base_domain") ?? "",
+        originLocked: getCfConfig().originLocked,
         portsWarning: portsClosedWarning(getCfConfig().originLocked, await checkGatewayPorts()),
         oldNames: renderOldNamesOverview({
           rows: listOldNames().flatMap((n) => {
@@ -3609,6 +3628,18 @@ webRoutes.post("/domains/:zoneId/roles", async (c) => {
   setCfDomainRoles(zoneId, roles);
   logAudit(user.id, user.username, "cloudflare_domain_roles", { detail: `${d.name} (${roles.join(", ")})` });
   return c.redirect("/domains?saved=1#domains");
+});
+
+webRoutes.post("/domains/:zoneId/base", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const d = getCfDomain(c.req.param("zoneId"));
+  if (!d) return c.redirect("/domains?error=zone_unknown");
+  if (!d.roles.includes("apps")) return c.redirect("/domains?error=base_role");
+  const before = getSetting("base_domain") ?? "";
+  setSetting("base_domain", d.name);
+  logAudit(user.id, user.username, "base_domain_changed", { detail: `${before || "(none)"} -> ${d.name} (from Domains)` });
+  return c.redirect("/domains?saved=1#steps");
 });
 
 webRoutes.post("/domains/:zoneId/remove", async (c) => {

@@ -44,7 +44,7 @@ function renderServiceTokenBlock(cfg: CfConfig, st: ServiceTokenView): string {
          <p class="hint">Send both headers with every request to /api/v1 and /mcp, next to the usual Runway token. It disappears from this page after ten minutes.</p></div>`
     : "";
   return `<div id="cf-api-token" style="margin-top:1.25rem;border-top:1px solid var(--line2);padding-top:1rem">
-    <h3>API and MCP only with a Cloudflare service token <small class="hint">${st.on ? "&#9679; On" : "&#9675; Off"}</small></h3>
+    <h3>API and MCP only with a Cloudflare service token ${st.on ? '<span class="badge badge-ok">on</span>' : '<span class="badge badge-off">off</span>'}</h3>
     <p class="hint" style="margin:0.25rem 0 0.75rem">
       Off (default): /api/v1 and /mcp sit outside the Cloudflare login and rely on the Runway token alone, which is what
       claude.ai connectors and most agents need. On: Cloudflare Access also asks for a service token
@@ -66,7 +66,7 @@ function renderServiceTokenBlock(cfg: CfConfig, st: ServiceTokenView): string {
 }
 
 export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | null; test?: string | null; serviceToken?: ServiceTokenView; portsWarning?: string | null } = {}): string {
-  const status = cfg.enabled ? "&#9679; On" : "&#9675; Off";
+  const status = cfg.enabled ? '<span class="badge badge-ok">on</span>' : '<span class="badge badge-off">off</span>';
   const test =
     opts.test === "ok"
       ? '<p class="hint" style="color:var(--ok)">Connection works: the token is active.</p>'
@@ -74,26 +74,58 @@ export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | nul
         ? `<p class="error">${esc(opts.test)}</p>`
         : "";
   return `<div class="card" id="cloudflare">
-    <h2>Cloudflare Zero Trust <small class="hint">${status}</small></h2>
+    <h2>Cloudflare Zero Trust ${status}</h2>
     <p class="hint" style="margin:0.5rem 0 1rem">
       Optional. Off means Runway works exactly as before (Traefik and Let's Encrypt on ports 80/443).
       On, Runway can put the dashboard and apps behind Cloudflare Access through a tunnel.
+      ${cfg.enabled ? 'Tunnel, zones and DNS records are on the <a href="/domains">Domains</a> page.' : ""}
     </p>
     ${opts.error ? `<div class="error">${esc(opts.error)}</div>` : ""}
     ${opts.portsWarning ? `<div class="error" id="ports-warning">${esc(opts.portsWarning)}</div>` : ""}
     ${test}
     <form method="POST" action="/settings/cloudflare">
       <label class="check"><input type="checkbox" name="enabled" value="1"${cfg.enabled ? " checked" : ""} /> Use Cloudflare on this instance</label>
-      <div style="display:grid;gap:0.5rem;margin-top:0.75rem">
-        <input type="password" name="api_token" value="" placeholder="${cfg.hasToken ? "API token (leave blank to keep)" : "API token"}" autocomplete="new-password" />
-        <input type="text" name="account_id" value="${esc(cfg.accountId)}" placeholder="Account id (32 characters)" />
-        <input type="text" name="team_domain" value="${esc(cfg.teamDomain)}" placeholder="Access team domain, e.g. yourteam.cloudflareaccess.com" />
-        <textarea name="email_domains" rows="2" placeholder="Allowed e-mail domains, e.g. example.com, example.org">${esc(cfg.allowedEmailDomains.join(", "))}</textarea>
-        <input type="text" name="idps" value="${esc(cfg.allowedIdps.join(", "))}" placeholder="Identity provider ids (optional; empty = all enabled, one-time PIN included)" />
-        <label class="check"><input type="checkbox" name="origin_locked" value="1"${cfg.originLocked ? " checked" : ""} /> Ports 80/443 on this server are closed (what the redirector for old names relies on)</label>
+      <div class="cf-fields">
+        <div class="cf-field">
+          <label class="lbl" for="cf-api-token">API token</label>
+          <input id="cf-api-token" type="password" name="api_token" value="" placeholder="${cfg.hasToken ? "Stored. Leave blank to keep it." : ""}" autocomplete="new-password" />
+          <p class="hint">${cfg.hasToken ? "A token is stored; it is never shown again. Paste a new one to replace it." : "Create it in Cloudflare under My Profile, API Tokens."}</p>
+        </div>
+        <div class="cf-field">
+          <label class="lbl" for="cf-account-id">Account id</label>
+          <input id="cf-account-id" type="text" name="account_id" value="${esc(cfg.accountId)}" placeholder="32 characters" />
+          <p class="hint">Shown in the Cloudflare dashboard, on the account's overview.</p>
+        </div>
+        <div class="cf-field">
+          <label class="lbl" for="cf-team">Access team domain</label>
+          <input id="cf-team" type="text" name="team_domain" value="${esc(cfg.teamDomain)}" placeholder="yourteam.cloudflareaccess.com" />
+          <p class="hint">The address of your team's Access login page.</p>
+        </div>
+        <div class="cf-field">
+          <label class="lbl" for="cf-email-domains">Allowed e-mail domains</label>
+          <textarea id="cf-email-domains" name="email_domains" rows="2" placeholder="example.com, example.org">${esc(cfg.allowedEmailDomains.join(", "))}</textarea>
+          <p class="hint">Only people with an address on one of these domains get through Access. Separate with commas.</p>
+        </div>
+        <div class="cf-field">
+          <label class="lbl" for="cf-idps">Identity providers <span class="hint" style="display:inline">(optional)</span></label>
+          <input id="cf-idps" type="text" name="idps" value="${esc(cfg.allowedIdps.join(", "))}" />
+          <p class="hint">Provider ids (UUIDs) from Cloudflare under Settings, Authentication. Empty means every enabled provider, one-time PIN included.</p>
+        </div>
+        <div class="cf-field">
+          <label class="check"><input type="checkbox" name="origin_locked" value="1"${cfg.originLocked ? " checked" : ""} /> Ports 80/443 on this server are closed</label>
+          <p class="hint">Tick this only when they really are. The redirector for old names relies on it, and visitor addresses from Cloudflare are only believed then.</p>
+        </div>
       </div>
-      <p class="hint" style="margin:0.5rem 0">Token rights: Zone DNS edit, Cloudflare Tunnel edit and Access apps and policies edit, for the zones and account you use.</p>
-      <div class="flex"><button type="submit" style="width:auto">Save</button></div>
+      <div class="cf-field" style="margin-top:1rem">
+        <span class="lbl" style="font-weight:600;font-size:0.85rem">Token rights</span>
+        <ul class="cf-rights">
+          <li>Zone, DNS: edit</li>
+          <li>Account, Cloudflare Tunnel: edit</li>
+          <li>Account, Access: apps and policies: edit</li>
+        </ul>
+        <p class="hint">For the zones and the account you use. The service token option below also needs Access: service tokens edit.</p>
+      </div>
+      <div class="flex" style="margin-top:1rem"><button type="submit" style="width:auto">Save</button></div>
     </form>
     ${
       cfg.hasToken
