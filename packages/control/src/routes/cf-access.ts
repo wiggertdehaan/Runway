@@ -3,6 +3,8 @@
  * an app that sits behind Cloudflare Access (deploy/gateway.ts). A valid Access
  * JWT for THIS app's application is a 200; everything else is a 403, so a
  * request that skipped the tunnel and reached Traefik directly gets nothing.
+ * While the application does not exist yet (its audience is unknown) the answer is 503:
+ * closed, and saying why, never "open until it is ready".
  * Like /auth/verify it is for Traefik only (middleware/internal-routes.ts).
  */
 import { Hono } from "hono";
@@ -26,7 +28,8 @@ cfAccessRoutes.get("/auth/cf-access/:appId", async (c) => {
     if (!isCfEnabled() || !app || app.deleted_at || !team) return c.text("Forbidden", 403);
     const name = appAccessName(app, listCfDomains());
     const aud = name ? getAccessAud(name) : undefined;
-    if (!aud) return c.text("Forbidden", 403);
+    if (!name) return c.text("Forbidden", 403);
+    if (!aud) return c.text("Access is not set up for this app yet. Try again in a minute.", 503);
     const r = await verifyAccessJwt(c.req.header("cf-access-jwt-assertion"), { teamDomain: team, aud, fetchKeys });
     return r.ok ? c.body(null, 200) : c.text("Forbidden", 403);
   } catch {

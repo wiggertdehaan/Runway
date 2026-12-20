@@ -51,18 +51,10 @@ const msg = (err: unknown) => (err instanceof Error ? err.message : "Request fai
 export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileResult> {
   const hosts = desiredHosts({ dashboardHost: i.dashboardHost, apps: i.apps }, i.domains);
   const res: ReconcileResult = { hosts: hosts.length, routesRefreshed: [], ingress: "ok", dns: null, access: null, container: "unchanged", errors: [] };
-  try {
-    await i.api.putTunnelIngress(i.tunnelId, buildIngress(hosts));
-  } catch (err) {
-    res.ingress = "failed";
-    res.errors.push(`ingress: ${msg(err)}`);
-  }
-  try {
-    res.dns = await syncDns(i.api, { desired: hosts, domains: i.domains, tunnelId: i.tunnelId });
-    for (const f of res.dns.failed) res.errors.push(`dns ${f.host}: ${f.message}`);
-  } catch (err) {
-    res.errors.push(`dns: ${msg(err)}`);
-  }
+  // ORDER MATTERS: the Access applications first, then the way in (ingress rule, DNS record). A host that
+  // is reachable through the tunnel before its Access application exists is open; the other way round
+  // nothing is reachable until it is protected. (Should this step fail, the routes answer 503 for an app
+  // whose application is unknown, see cloudflare/enforce.ts, instead of letting requests through.)
   try {
     // The dashboard always sits behind Access once Cloudflare is on (no toggle: it is the control plane).
     const specs = i.dashboardHost && desiredHosts({ dashboardHost: i.dashboardHost, apps: [] }, i.domains).length > 0 ? dashboardAccessSpecs(i.dashboardHost, i.access, i.apiServiceTokenId) : [];
@@ -85,10 +77,21 @@ export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileR
     res.errors.push(`access: ${msg(err)}`);
   }
   try {
-    // Routes ask for the JWT check only once the Access application (and so its audience) exists.
     if (i.refreshRoutes) res.routesRefreshed = await i.refreshRoutes();
   } catch (err) {
     res.errors.push(`routes: ${msg(err)}`);
+  }
+  try {
+    await i.api.putTunnelIngress(i.tunnelId, buildIngress(hosts));
+  } catch (err) {
+    res.ingress = "failed";
+    res.errors.push(`ingress: ${msg(err)}`);
+  }
+  try {
+    res.dns = await syncDns(i.api, { desired: hosts, domains: i.domains, tunnelId: i.tunnelId });
+    for (const f of res.dns.failed) res.errors.push(`dns ${f.host}: ${f.message}`);
+  } catch (err) {
+    res.errors.push(`dns: ${msg(err)}`);
   }
   try {
     res.container = await ensureCloudflared(i.docker, {

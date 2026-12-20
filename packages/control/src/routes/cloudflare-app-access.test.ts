@@ -107,9 +107,10 @@ describe("the app's Access application", () => {
     expect(appAccessSpec({ ...base, domain: "x.elsewhere.nl", custom_domain: null }, [{ zoneId: "z1", name: "example.app", roles: ["apps"] }], inherited)).toBeNull();
   });
 
-  it("reconcile creates it, and only then does the route ask for the JWT check", async () => {
+  it("the route asks for the JWT check from the start; reconcile creates the application, access first and the way in after", async () => {
     turnOn();
-    expect(appRouteNeedsCfAccess(appId)).toBe(false); // no Access application yet: never lock an app out
+    // No Access application yet: the route is already closed (503 from the check), not open.
+    expect(appRouteNeedsCfAccess(appId)).toBe(true);
     let refreshed = 0;
     const res = await reconcileCloudflare({
       api: fake,
@@ -126,9 +127,50 @@ describe("the app's Access application", () => {
     expect(fake.accessApps.map((a) => a.name).sort()).toEqual(["runway: leden.example.app", "runway: runway.example.app", "runway: runway.example.app (api)"]);
     expect(refreshed).toBe(1);
     expect(appRouteNeedsCfAccess(appId)).toBe(true);
+    // ORDER: every Access application exists before the tunnel ingress and the DNS records that open the way in
+    const firstWayIn = fake.calls.findIndex((c) => c === "putTunnelIngress" || c.startsWith("putTunnelIngress") || c.startsWith("createCname"));
+    const lastAccess = fake.calls.map((c, i) => (c.startsWith("createAccessApp") || c.startsWith("updateAccessApp") ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+    expect(lastAccess).toBeGreaterThanOrEqual(0);
+    expect(firstWayIn).toBeGreaterThan(lastAccess);
     const doc = buildAppRouteDoc({ appId, containerName: "c", domain: "leden.example.app", port: 3000, cfAccess: true }) as any;
     expect(doc.http.routers[`app-${appId}`].middlewares).toEqual([`app-${appId}-stripuser`, `app-${appId}-cfaccess`]);
     expect(doc.http.middlewares[`app-${appId}-cfaccess`].forwardAuth).toEqual({ address: `http://control:3000/auth/cf-access/${appId}`, trustForwardHeader: false });
+  });
+
+  it("the check answers 503 (closed, with a reason) while the application does not exist, and 403 for a bad JWT afterwards", async () => {
+    turnOn();
+    const host = { host: "control:3000", "cf-access-jwt-assertion": jwt("whatever") };
+    const before = await app.request(`/auth/cf-access/${appId}`, { headers: host });
+    expect(before.status).toBe(503);
+    expect(await before.text()).toContain("not set up");
+    await reconcileCloudflare({
+      api: fake, docker: new FakeCfDocker(), domains: [{ zoneId: "z1", name: "example.app", roles: ["dashboard", "apps"] }], dashboardHost: "runway.example.app",
+      apps: [getApp(appId)!], tunnelId: "tun-1", tunnelToken: "tok", access: { emailDomains: ["example.org"], allowedIdps: [] },
+    });
+    expect((await app.request(`/auth/cf-access/${appId}`, { headers: host })).status).toBe(403);
+  });
+
+  it("a failing Access step leaves no way in that is open: routes stay closed, and the way in is not opened before it", async () => {
+    turnOn();
+    fake.createAccessApp = async () => { throw new Error("rate limited"); };
+    const res = await reconcileCloudflare({
+      api: fake, docker: new FakeCfDocker(), domains: [{ zoneId: "z1", name: "example.app", roles: ["dashboard", "apps"] }], dashboardHost: "runway.example.app",
+      apps: [getApp(appId)!], tunnelId: "tun-1", tunnelToken: "tok", access: { emailDomains: ["example.org"], allowedIdps: [] },
+    });
+    expect(res.errors.join(" ")).toContain("access");
+    expect(appRouteNeedsCfAccess(appId)).toBe(true);
+    const r = await app.request(`/auth/cf-access/${appId}`, { headers: { host: "control:3000", "cf-access-jwt-assertion": jwt("x") } });
+    expect(r.status).toBe(503);
+  });
+
+  it("an app none of whose hosts is inside a managed domain has no Access application to wait for", () => {
+    turnOn();
+    updateApp(appId, { domain: "leden.elsewhere.net" } as never);
+    try {
+      expect(appRouteNeedsCfAccess(appId)).toBe(false);
+    } finally {
+      updateApp(appId, { domain: "leden.example.app" } as never);
+    }
   });
 
   it("making the app public removes its Access application and the check", async () => {
