@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeWorkDirSync } from "../util/workdir.js";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -13,7 +13,7 @@ export function readDockerfileFromTar(
   tar: Buffer,
   name = "Dockerfile"
 ): string | null {
-  const dir = mkdtempSync(join(tmpdir(), "runway-df-"));
+  const dir = makeWorkDirSync("runway-df-");
   try {
     const tarPath = join(dir, "ctx.tar");
     writeFileSync(tarPath, tar);

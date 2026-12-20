@@ -1,4 +1,7 @@
 import { serve } from "@hono/node-server";
+import { syncOldNames } from "./deploy/old-names-sync.js";
+import { mkdirSync } from "node:fs";
+import { cleanupStaleWorkDirs, workRoot } from "./util/workdir.js";
 import { migrate } from "./db/index.js";
 import { app } from "./app.js";
 import {
@@ -51,6 +54,8 @@ startActivityTailer();
 
 // Hourly housekeeping
 setInterval(() => {
+  void syncOldNames();
+  void cleanupStaleWorkDirs();
   deleteExpiredSessions();
   cleanupExpiredEntries();
   sweepTokenLimits();
@@ -64,6 +69,14 @@ deleteExpiredSessions();
 pruneApiAudit();
 pruneEvents();
 pruneHostMetrics();
+
+// Scratch space for scans and builds lives on the data volume, not in RAM (/tmp is a tmpfs).
+// Point TMPDIR there too, so tools control starts (trivy, tar) write to the same place.
+mkdirSync(workRoot(), { recursive: true, mode: 0o700 });
+process.env.TMPDIR = workRoot();
+void cleanupStaleWorkDirs().then((n) => {
+  if (n > 0) console.log(`Removed ${n} stale work folder(s)`);
+});
 
 // Deploy uploads are removed by the deploy itself; this catches what a crash
 // in the middle of an upload left in the upload folder.
@@ -149,6 +162,11 @@ try {
 } catch (err) {
   console.error("Route repair failed:", err);
 }
+
+// Old names of apps: redirect routes (or the redirector container) in line with the database.
+void syncOldNames().then((r) => {
+  if (r.errors.length) console.error("Old names sync:", r.errors.join("; "));
+});
 
 // Each app has its own network; the gateway is attached to them at runtime, so
 // recreating the gateway container (docker compose up) detaches it from all of

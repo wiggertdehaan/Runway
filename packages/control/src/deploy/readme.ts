@@ -8,8 +8,8 @@
  * case) counts, never a link; the name goes after `--`; the read is bounded.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeWorkDirSync } from "../util/workdir.js";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseTarListing } from "./dep-apply.js";
 import { descriptionFromReadme } from "../util/description.js";
@@ -25,7 +25,7 @@ const TAR_ENV = { ...process.env, LC_ALL: "C", TZ: "UTC" };
 export function readmeDescription(tar: Buffer): string | null {
   let dir: string | null = null;
   try {
-    dir = mkdtempSync(join(tmpdir(), "runway-readme-"));
+    dir = makeWorkDirSync("runway-readme-");
     const tarPath = join(dir, "ctx.tar");
     writeFileSync(tarPath, tar);
     const members = parseTarListing(

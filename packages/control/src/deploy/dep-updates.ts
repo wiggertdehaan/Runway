@@ -362,15 +362,15 @@ function isRegistryRange(spec: string): boolean {
 }
 
 /**
- * The new range for a direct dependency, in the style the owner used: an
- * exact pin stays exact, a tilde range stays a tilde range, everything
- * else becomes a caret range.
+ * What Runway writes for a package it raised: the EXACT version, never a range.
+ * A caret or tilde would let the next `npm install` float to whatever is newest
+ * at that moment, including a version published after the fix and never looked
+ * at by anyone (a hijacked maintainer, a typosquatted release). The version
+ * written is the one the advisory names; the lockfile pins it too. The owner
+ * can loosen it again in their own package.json.
  */
-export function raiseRange(spec: string, to: string): string {
-  const s = spec.trim();
-  if (/^v?\d+(\.\d+)*$/.test(s)) return to;
-  if (s.startsWith("~")) return `~${to}`;
-  return `^${to}`;
+export function raiseRange(_spec: string, to: string): string {
+  return to;
 }
 
 function detectIndent(text: string): string | number {
@@ -379,9 +379,10 @@ function detectIndent(text: string): string | number {
 }
 
 /**
- * Raise packages in package.json. A direct dependency gets its range set
- * to `^to`. A transitive one is forced through `overrides`, which is how
- * npm lets you set a floor for a package you do not depend on directly.
+ * Raise packages in package.json. A direct dependency is set to the exact
+ * version `to`. A transitive one is forced through `overrides` (also the exact
+ * version), which is how npm lets you set a floor for a package you do not
+ * depend on directly.
  * The lockfile is not touched here; it is regenerated afterwards.
  */
 export function rewritePackageJson(
@@ -403,7 +404,7 @@ export function rewritePackageJson(
   const sections = ["dependencies", "optionalDependencies", "devDependencies"] as const;
 
   for (const u of updates) {
-    const range = `^${u.to}`;
+    const range = u.to; // exact: see raiseRange
     let direct = false;
     let blocked: string | null = null;
     for (const s of sections) {

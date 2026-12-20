@@ -5,6 +5,11 @@ import { cloudflaredImage, DEFAULT_CLOUDFLARED_IMAGE, ensureCloudflared, removeC
 const spec: CloudflaredSpec = { name: "runway-cloudflared", image: "cloudflare/cloudflared:1", network: "runway-internal", token: "tok" };
 
 describe("ensureCloudflared", () => {
+  it("the default is pinned to a release and a digest, and is itself an accepted override", () => {
+    expect(DEFAULT_CLOUDFLARED_IMAGE).toMatch(/^cloudflare\/cloudflared:\d{4}\.\d{1,2}\.\d+@sha256:[a-f0-9]{64}$/);
+    expect(cloudflaredImage({ CLOUDFLARED_IMAGE: DEFAULT_CLOUDFLARED_IMAGE })).toBe(DEFAULT_CLOUDFLARED_IMAGE);
+  });
+
   it("starts it, pulling the image only when missing", async () => {
     const d = new FakeCfDocker();
     expect(await ensureCloudflared(d, spec)).toBe("started");

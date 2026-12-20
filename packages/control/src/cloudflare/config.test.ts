@@ -22,14 +22,14 @@ const good = {
   enabled: true,
   token: TOKEN,
   accountId: ACCOUNT,
-  teamDomain: "wsv.cloudflareaccess.com",
-  emailDomains: "@WSVdebreek.nl, roamler.com",
+  teamDomain: "work.cloudflareaccess.com",
+  emailDomains: "@Example.org, example.com",
   originLocked: false,
 };
 
 describe("normalizers", () => {
   it("e-mail domains", () => {
-    expect(normalizeEmailDomain(" @Roamler.com ")).toBe("roamler.com");
+    expect(normalizeEmailDomain(" @Example.com ")).toBe("example.com");
     expect(normalizeEmailDomain("nope")).toBeNull();
     expect(parseEmailDomains("a.nl, b.nl;a.nl\nbad c.com")).toEqual(["a.nl", "b.nl", "c.com"]);
   });
@@ -54,7 +54,7 @@ describe("saveCfSettings", () => {
     const r = saveCfSettings(good);
     expect(r).toEqual({ ok: true, changed: expect.arrayContaining(["enabled", "api_token", "account_id", "team_domain", "allowed_email_domains"]) });
     expect(JSON.stringify(r)).not.toContain(TOKEN);
-    expect(getCfConfig()).toMatchObject({ enabled: true, hasToken: true, allowedEmailDomains: ["wsvdebreek.nl", "roamler.com"] });
+    expect(getCfConfig()).toMatchObject({ enabled: true, hasToken: true, allowedEmailDomains: ["example.org", "example.com"] });
   });
   it("blank token keeps the stored one", () => {
     saveCfSettings(good);
@@ -80,7 +80,7 @@ describe("saveCfSettings", () => {
     saveCfSettings(good);
     expect(saveCfSettings({ ...good, enabled: false, token: "" })).toMatchObject({ ok: true });
     expect(isCfEnabled()).toBe(false);
-    expect(getCfConfig()).toMatchObject({ hasToken: true, teamDomain: "wsv.cloudflareaccess.com" });
+    expect(getCfConfig()).toMatchObject({ hasToken: true, teamDomain: "work.cloudflareaccess.com" });
   });
   it("an instance with CF off gets no api client even with a token", () => {
     setSetting("cf_api_token", TOKEN);

@@ -101,7 +101,7 @@ export function getInstanceIdentity(): InstanceIdentity {
   return { color, name };
 }
 
-/** The page title: "Overview · Runway WSV". */
+/** The page title: "Overview · Runway Acme". */
 export function pageTitle(title: string, name: string | null): string {
   return `${title} · Runway${name ? ` ${name}` : ""}`;
 }

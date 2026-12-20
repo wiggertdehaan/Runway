@@ -1,4 +1,12 @@
 import { readFileSync } from "node:fs";
+import { SERVICE_TOKEN_NAME } from "../cloudflare/api.js";
+import { routesChanged } from "../cloudflare/trigger.js";
+import { renderOldNamesCard, renderOldNamesOverview } from "../ui/old-names.js";
+import { listOldNames, listOldNamesForApp } from "../db/old-names.js";
+import { OLD_NAME_MESSAGES, canServeOldNames, currentCf, primaryHost } from "../util/old-names.js";
+import { computeOldNamePlan, servedOldNamesFor } from "../deploy/old-names-plan.js";
+import { deleteOldName, saveOldName } from "../deploy/old-names-actions.js";
+import { syncOldNames } from "../deploy/old-names-sync.js";
 import { Hono } from "hono";
 import { html, raw } from "hono/html";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -2170,6 +2178,22 @@ webRoutes.get("/apps/:id", async (c) => {
               </form>
             </div>
 
+            ${(() => {
+              const cf = currentCf();
+              const serve = canServeOldNames(app, cf);
+              const plan = computeOldNamePlan();
+              return renderOldNamesCard({
+                appId: app.id,
+                target: primaryHost(app),
+                names: listOldNamesForApp(app.id).map((n) => ({ host: n.host, mode: n.mode, effective: servedOldNamesFor(app.id).includes(n.host) ? "serve" : "redirect" })),
+                error: c.req.query("old_name_error"),
+                answeredBy: plan.useRedirector ? "redirector" : "gateway",
+                portsNote: plan.anyNames && !plan.useRedirector && cf.enabled ? "Old names exist, so ports 80/443 stay open on the gateway for now (see Domains)." : null,
+                canServe: serve.ok,
+                serveWhyNot: serve.ok ? undefined : OLD_NAME_MESSAGES[serve.error],
+              });
+            })()}
+
             <div class="card">
               <h2>Basic auth</h2>
               <p class="hint" style="margin:0.5rem 0 1rem">
@@ -2375,7 +2399,31 @@ webRoutes.post("/apps/:id/domain", async (c) => {
       ssoEnabled: !!updated.sso_enabled,
     });
   }
+  // Old names redirect to the app's current name, which just changed.
+  await syncOldNames();
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1`);
+});
+
+webRoutes.post("/apps/:id/old-names", async (c) => {
+  const user = c.get("user");
+  const app = getApp(c.req.param("id"));
+  if (!app) return c.redirect("/");
+  const body = await c.req.parseBody();
+  const done = await saveOldName(app, String(body["host"] ?? ""), body["serve"] === "1" ? "serve" : "redirect");
+  if (!done.ok) return c.redirect(`/apps/${encodeURIComponent(app.id)}?old_name_error=${done.error}#old-names`);
+  logAudit(user.id, user.username, "old_name_saved", { detail: `app=${app.id} host=${done.host}${body["serve"] === "1" ? " mode=serve" : ""}` });
+  return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1#old-names`);
+});
+
+webRoutes.post("/apps/:id/old-names/delete", async (c) => {
+  const user = c.get("user");
+  const app = getApp(c.req.param("id"));
+  if (!app) return c.redirect("/");
+  const body = await c.req.parseBody();
+  const done = await deleteOldName(app, String(body["host"] ?? ""));
+  if (!done.ok) return c.redirect(`/apps/${encodeURIComponent(app.id)}?old_name_error=not_found#old-names`);
+  logAudit(user.id, user.username, "old_name_removed", { detail: `app=${app.id} host=${done.host}` });
+  return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1#old-names`);
 });
 
 webRoutes.post("/apps/:id/rollback/:deployId", async (c) => {
@@ -3254,7 +3302,19 @@ webRoutes.get("/settings", (c) => {
             </details>
           </div>
 
-          ${renderCloudflareCard(getCfConfig(), { error: cfErrorFromQuery(error), test: c.req.query("cf_test") ? cfTestText(c.req.query("cf_test")!) : null })}
+          ${renderCloudflareCard(getCfConfig(), {
+            error: cfErrorFromQuery(error),
+            test: c.req.query("cf_test") ? cfTestText(c.req.query("cf_test")!) : null,
+            serviceToken: (() => {
+              const raw = peekKey(CF_SERVICE_REVEAL, user.id);
+              const [clientId, secret] = raw ? raw.split("\n") : [];
+              return {
+                on: !!getSetting("cf_api_service_token_id"),
+                clientId: getSetting("cf_api_service_token_client_id") || undefined,
+                reveal: clientId && secret ? { clientId, secret } : null,
+              };
+            })(),
+          })}
         </div>
       </div>
     `,
@@ -3300,6 +3360,45 @@ webRoutes.post("/settings/cloudflare", async (c) => {
     logAudit(user.id, user.username, "cloudflare_settings_changed", { detail: res.changed.join(", ") });
   }
   return c.redirect("/settings?saved=1#cloudflare");
+});
+
+const CF_SERVICE_REVEAL = "cf-api-service-token";
+
+/**
+ * "API and MCP only with a Cloudflare service token" (off by default). On: a service token is
+ * made in Cloudflare (its secret is shown once, kept in memory ten minutes), /api/v1 and /mcp
+ * move from a bypass to a service-token policy at the next sync. Off: the token is deleted and
+ * the paths go back to the bypass. The Runway token is required either way.
+ */
+webRoutes.post("/settings/cloudflare/api-service-token", async (c) => {
+  const user = c.get("user");
+  const body = await c.req.parseBody();
+  const action = String(body["action"] ?? "");
+  const api = cloudflareApiForInstance();
+  if (!isCfEnabled() || !api) return c.redirect("/settings?error=cf_service_off#cloudflare");
+  const oldId = getSetting("cf_api_service_token_id");
+  try {
+    if (action === "on" || action === "rotate") {
+      const t = await api.createServiceToken(SERVICE_TOKEN_NAME);
+      setSetting("cf_api_service_token_id", t.id);
+      setSetting("cf_api_service_token_client_id", t.clientId);
+      if (oldId) await api.deleteServiceToken(oldId).catch(() => undefined);
+      rememberKey(CF_SERVICE_REVEAL, user.id, `${t.clientId}\n${t.clientSecret}`);
+      logAudit(user.id, user.username, action === "on" ? "cloudflare_api_service_token_on" : "cloudflare_api_service_token_rotated", { detail: `client_id=${t.clientId}` });
+    } else if (action === "off") {
+      if (oldId) await api.deleteServiceToken(oldId).catch(() => undefined);
+      deleteSetting("cf_api_service_token_id");
+      deleteSetting("cf_api_service_token_client_id");
+      forgetKey(CF_SERVICE_REVEAL);
+      logAudit(user.id, user.username, "cloudflare_api_service_token_off");
+    } else {
+      return c.redirect("/settings#cloudflare");
+    }
+  } catch {
+    return c.redirect("/settings?error=cf_service_api#cloudflare");
+  }
+  routesChanged(); // reconcile: the Access policy of /api/v1 and /mcp follows
+  return c.redirect("/settings?saved=1#cloudflare-api-token");
 });
 
 webRoutes.post("/settings/cloudflare/test", async (c) => {
@@ -3351,6 +3450,16 @@ webRoutes.get("/domains", async (c) => {
         tunnelId,
         tunnelRunning,
         actions,
+        oldNames: renderOldNamesOverview({
+          rows: listOldNames().flatMap((n) => {
+            const a = getApp(n.app_id);
+            if (!a || a.deleted_at) return [];
+            return [{ host: n.host, appName: a.name ?? a.id, target: primaryHost(a), effective: servedOldNamesFor(a.id).includes(n.host) ? ("serve" as const) : ("redirect" as const) }];
+          }),
+          answeredBy: computeOldNamePlan().useRedirector ? "redirector" : "gateway",
+          cfEnabled: isCfEnabled(),
+          originLocked: getCfConfig().originLocked,
+        }),
         flash: { saved: !!q("saved"), error: DOMAIN_ERRORS[q("error") ?? ""] ?? null, sync: q("sync") ? `DNS synced: ${Number(q("sync")) || 0} change(s).` : null, apiError },
       }),
       { username: user.username, userId: user.id, csrf: csrfField(c), isAdmin: true }

@@ -198,6 +198,49 @@ installed (`enable`; the options you pass are written into it). After `apply`, c
 that DNS and the internet still work and that the metadata address does not answer.
 The rules cover IPv4. The installer runs `enable` on a new installation; `RUNWAY_EGRESS=0` skips it, `RUNWAY_EGRESS=1` also does it on an update. On a host without systemd it falls back to `apply` and says the rules will not survive a reboot. Check after a reboot with `status`.
 
+## API and MCP only with a Cloudflare service token (optional)
+
+With Cloudflare on, `/api/v1`, `/mcp` and `/llms.txt` sit outside the browser login (they have
+their own Runway token check), so claude.ai connectors and agents work. **Settings → Cloudflare
+→ API and MCP only with a Cloudflare service token** (off by default) closes that gap: Runway
+creates a service token in your Cloudflare account, `/api/v1` and `/mcp` move behind Access with
+a policy that only lets in requests carrying it (`CF-Access-Client-Id` and
+`CF-Access-Client-Secret`), and `/llms.txt` stays public. The Runway token stays required on top.
+The secret is shown once on the settings page (kept in memory for ten minutes, never stored).
+**New token** replaces it, **Turn off** deletes it and puts the bypass back. Runway starts
+demanding the token only once Cloudflare really has the new policy, so enabling it never leaves a
+gap. The API token needs the right to edit Access service tokens. Clients that cannot send extra
+headers (some hosted connectors) stop working while the option is on, which is why it is off by
+default.
+
+## Old names of an app
+
+An app that moved to another name (a new domain, a move to Cloudflare) can keep its
+**old name** alive: **Access tab → Old names**, `PUT /api/v1/app/old-names` or the
+`runway_set_old_name` MCP tool. The old name answers **only** with a permanent redirect (301,
+path and query kept) to the app's current name, never with the app, so it is no way around the
+access rules of the new name. Point the old name's DNS at the server; Runway gets its own
+Let's Encrypt certificate for it. Old names are stored apart from the app's own names, so they
+never reach Cloudflare DNS, the tunnel or Access.
+
+A name can be set to **serve** (answer as the app too) but only for a public app: Cloudflare
+Access off for that app, no single sign-on. It falls back to redirecting by itself when the app
+stops being public.
+
+**Ports 80 and 443.** Without Cloudflare the gateway answers old names, as for everything.
+With Cloudflare on you normally want the gateway to publish nothing (all traffic comes through
+the tunnel), but old names are reached on the server's own address. Hence the **redirector**: a
+separate, minimal Caddy container (`runway-redirector`) that Runway starts when Cloudflare is
+on, "ports closed" is ticked in Settings and old names exist. It holds 80/443 and only
+redirects these names: no Docker socket, no network to the apps or control, read-only root
+filesystem, every capability dropped but binding a low port, 128 MB. A request for an app's name
+sent straight to the server's address gets a 404 (80) or no certificate (443), never the app.
+To get there, move the gateway off the ports (`.env`: `RUNWAY_GATEWAY_BIND=127.0.0.1`,
+`RUNWAY_GATEWAY_HTTP_PORT=18080`, `RUNWAY_GATEWAY_HTTPS_PORT=18443`), `docker compose up -d`,
+and tick "ports closed". The **Domains** page lists every old name and says who answers and why
+80/443 cannot be closed yet. The redirector is replaced when its list changes (a short blip for
+the old names only) and removed when the last name goes or Cloudflare is switched off.
+
 ## Health, audit and backups
 
 - **Health** (admins): a page with the checks for Docker, BuildKit, wildcard DNS,

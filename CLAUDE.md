@@ -261,7 +261,10 @@ without knowing why.
   and later stages must build from the patched tar (`liveTar`), or they
   silently redeploy the unpatched source. Not handled yet: yarn / pnpm /
   bun lockfiles, pyproject, Pipfile, hash-pinned requirements, manifests
-  below the top level for Node.
+  below the top level for Node. Node updates are written as the EXACT version
+  (never `^`/`~`, also for overrides): a range would let the next install float to
+  a release nobody looked at. Python still gets a `>=` floor (pip has no lockfile
+  here); a minimum release age is not checked.
 - Quarantine (`deploy/quarantine.ts`): `decideQuarantine` is a pure state
   machine (grace -> final rebuild attempt -> quarantined; resolve/lift);
   per-KEV first-seen clocks live in `app_quarantine.kev_first_seen`. The
@@ -378,9 +381,13 @@ without knowing why.
 - `deploy/hardening.ts` is the only code that sets capabilities, PID limit,
   swap, log rotation and read-only rootfs for an app container. `runContainer`
   merges its output into the HostConfig and then runs `assertSafeHostConfig`,
-  which refuses Privileged, host namespaces, devices, `Mounts`, host-path
-  binds (the Docker socket is one), CapAdd outside the standard list and
-  `unconfined` security options. Do not add HostConfig fields to
+  which is an ALLOWLIST (`ALLOWED_HOSTCONFIG_KEYS`): a HostConfig key that is not
+  one of the thirteen runContainer/buildHardening set (VolumesFrom, DeviceRequests,
+  Sysctls, CgroupParent, ... included) is refused, and so are Privileged, host
+  namespaces, devices, `Mounts`, host-path binds (the Docker socket is one), CapAdd
+  outside the standard list, any SecurityOpt but `no-new-privileges`, another log
+  driver than json-file. To give app containers a new HostConfig field, add the key
+  there together with a check of its value. Do not add HostConfig fields to
   `runContainer` by hand.
 - Profiles: `standard` (CapDrop ALL + CHOWN, DAC_OVERRIDE, FOWNER, SETGID,
   SETUID, NET_BIND_SERVICE; no-new-privileges; PidsLimit 512; MemorySwap =
@@ -741,7 +748,7 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
 - It reaches the page through `layout()` only: the logo square
   (`ui/instance-card.ts` `renderMark`, icon white or near-black by
   `iconColorFor`), the name under "Runway", a 3px colour line on the sidebar,
-  `pageTitle()` ("Overview · Runway WSV"), the favicon link and the login/setup
+  `pageTitle()` ("Overview · Runway Acme"), the favicon link and the login/setup
   heading (`authLayout`). Without a colour the page is the standard look
   (inline favicon, no line, no name).
 - Public, no session: `GET /favicon.svg` (the paper plane in the colour,
@@ -817,6 +824,30 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
   (provider URLs are fixed) and the skills importer (`skills/registry.ts`, admin only).
 - `scripts/backup-db.sh` runs under `umask 077` and sets 700 / 600 explicitly.
 
+### Old names, scratch space, parallel deploys (security series E)
+- `app_old_names` (host PRIMARY KEY, app_id, mode) holds an app's old host names. They are
+  NEVER in `apps.domain`/`custom_domain`: everything that derives hosts from those columns (DNS
+  records, tunnel ingress, Cloudflare Access, forward-auth `getAppByDomain`) must not see them.
+  `isDomainTaken` includes them (nobody may take an old name as its own name).
+- An old name does ONE thing: 301 to `primaryHost(app)` (`deploy/redirects.ts`). It "serves"
+  the app only when `canServeOldNames` says so (CF off or the app public, no SSO, redirector not
+  active); `effectiveMode` falls back to redirect on any doubt. `deploy/old-names-plan.ts` is
+  the one place that decides; `syncOldNames` (`old-names-sync.ts`) writes `old-names.yml` for
+  Traefik, or, when Cloudflare is on with `cf_origin_locked` and names exist, the redirector's
+  Caddyfile and container (`deploy/redirector.ts`). Add/remove goes through
+  `deploy/old-names-actions.ts` (API and dashboard share it).
+- `util/workdir.ts` is where scans, Dockerfile analysis, dep updates and image reads write: on
+  the data volume, never `tmpdir()` (RAM). `deploy/slots.ts` limits parallel deploys; an upload
+  past `RUNWAY_MAX_QUEUED_DEPLOYS` gets 429.
+- `assertSafeHostConfig` is an allowlist (`ALLOWED_HOSTCONFIG_KEYS`).
+- Option "API and MCP only with a Cloudflare service token" (`cf_api_service_token_id`, off by
+  default): `dashboardAccessSpecs(host, policy, tokenId)` turns the "(api)" bypass into a
+  `service` (Cloudflare `non_identity`) policy for `/api/v1` and `/mcp` plus a "(docs)" bypass for
+  `/llms.txt`; `cfAccessGuard` then verifies the "(api)" application's JWT on those paths, but
+  only once reconcile has set `cf_api_service_applied` (no lockout while Cloudflare catches up).
+  The secret is returned once by Cloudflare and held 10 minutes in `util/key-reveal.ts`; it is
+  never stored or audited.
+
 ## Migrations
 
 `packages/control/src/db/index.ts` runs `migrate()` on startup. It
@@ -843,7 +874,11 @@ change constraints.
   English.
 - **Never commit personal data.** Domain names, IPs, emails, keys —
   nothing that is specific to the user's own deployment. Use
-  `example.com` / placeholders in docs.
+  `example.com` / `example.org` / `example.app` (RFC 2606) and invented
+  people and teams in code, tests, UI placeholders, docs, commit messages and
+  PR text. No real customer, club or person names, no hostnames or IPs of real
+  servers, no local paths (`repo-hygiene.test.ts` checks the last part).
+  This repository is public.
 - **Commit style.** Imperative subject (< ~70 chars), wrapped body
   explaining *why*, ending with the `Co-Authored-By` trailer. Let
   `git commit` run hooks; do not `--no-verify`.

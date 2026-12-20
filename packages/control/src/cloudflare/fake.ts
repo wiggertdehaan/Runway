@@ -86,6 +86,17 @@ export class FakeCloudflare implements CloudflareApi {
     a.name = spec.name;
     return { id: a.id, name: a.name, aud: a.aud };
   }
+  serviceTokens: Array<{ id: string; clientId: string }> = [];
+  async createServiceToken(name: string) {
+    this.calls.push(`createServiceToken ${name}`);
+    const t = { id: `st-${++this.seq}`, clientId: `client-${this.seq}.access`, clientSecret: `secret-${this.seq}-0123456789abcdef` };
+    this.serviceTokens.push({ id: t.id, clientId: t.clientId });
+    return t;
+  }
+  async deleteServiceToken(id: string) {
+    this.calls.push(`deleteServiceToken ${id}`);
+    this.serviceTokens = this.serviceTokens.filter((t) => t.id !== id);
+  }
   async deleteAccessApp(id: string) {
     this.calls.push(`deleteAccessApp ${id}`);
     this.accessApps = this.accessApps.filter((x) => x.id !== id);

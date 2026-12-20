@@ -20,7 +20,7 @@ const TOKEN_B = "rwu_BBBBBBBBBBBBBBBBBBBBBBBBBBBB2";
 const APP_KEY = "rwy_KKKKKKKKKKKKKKKKKKKKKKKKKKKK3";
 
 function server(extra: Record<string, unknown> = {}) {
-  return { name: "wiggert", url: "https://runway.example.com", token: TOKEN_A, ...extra };
+  return { name: "alice", url: "https://runway.example.com", token: TOKEN_A, ...extra };
 }
 
 describe("parseConfig", () => {
@@ -28,11 +28,11 @@ describe("parseConfig", () => {
     const servers = parseConfig({
       runways: [
         server({ url: "https://runway.example.com/" }),
-        { name: "wsv", url: "https://apps.example.org", token: TOKEN_B },
+        { name: "work", url: "https://apps.example.org", token: TOKEN_B },
         { name: "small", url: "https://small.example.net", app_keys: { abc123: APP_KEY } },
       ],
     });
-    expect(servers.map((s) => s.name)).toEqual(["wiggert", "wsv", "small"]);
+    expect(servers.map((s) => s.name)).toEqual(["alice", "work", "small"]);
     expect(servers[0]!.url).toBe("https://runway.example.com");
     expect(servers[0]!.token).toBe(TOKEN_A);
     expect(servers[2]!.token).toBeUndefined();
@@ -40,10 +40,10 @@ describe("parseConfig", () => {
   });
 
   it("takes the token from the environment variable it names, and says which one is missing, never a value", () => {
-    const cfg = { runways: [{ name: "roamler", url: "https://r.example.com", token_env: "RUNWAY_TOKEN_ROAMLER" }] };
-    expect(parseConfig(cfg, { RUNWAY_TOKEN_ROAMLER: TOKEN_B })[0]!.token).toBe(TOKEN_B);
-    expect(() => parseConfig(cfg, {})).toThrow(/RUNWAY_TOKEN_ROAMLER/);
-    expect(() => parseConfig(cfg, { RUNWAY_TOKEN_ROAMLER: "  " })).toThrow(/not set/);
+    const cfg = { runways: [{ name: "team", url: "https://r.example.com", token_env: "RUNWAY_TOKEN_TEAM" }] };
+    expect(parseConfig(cfg, { RUNWAY_TOKEN_TEAM: TOKEN_B })[0]!.token).toBe(TOKEN_B);
+    expect(() => parseConfig(cfg, {})).toThrow(/RUNWAY_TOKEN_TEAM/);
+    expect(() => parseConfig(cfg, { RUNWAY_TOKEN_TEAM: "  " })).toThrow(/not set/);
   });
 
   it("refuses a field it does not know instead of ignoring it (a typo must not become 'no token')", () => {
@@ -53,7 +53,7 @@ describe("parseConfig", () => {
 
   it("needs unique, well-formed names", () => {
     expect(() => parseConfig({ runways: [server(), server()] })).toThrow(/unique/);
-    for (const name of ["", "Wiggert", "has space", "-lead", "x".repeat(33)]) {
+    for (const name of ["", "Alice", "has space", "-lead", "x".repeat(33)]) {
       expect(() => parseConfig({ runways: [server({ name })] })).toThrow(/"name"/);
     }
     expect(() => parseConfig({ runways: [{ url: "https://x.example.com", token: TOKEN_A }] })).toThrow(/"name"/);
@@ -132,10 +132,10 @@ describe("loadRunwayConfig", () => {
   });
 
   it("reads a file with several servers", () => {
-    const p = write(JSON.stringify({ runways: [server(), { name: "wsv", url: "https://w.example.org", token: TOKEN_B }] }));
+    const p = write(JSON.stringify({ runways: [server(), { name: "work", url: "https://w.example.org", token: TOKEN_B }] }));
     const c = loadRunwayConfig({ RUNWAY_CONFIG: p });
     expect(c.mode).toBe("config");
-    expect(c.servers.map((s) => s.name)).toEqual(["wiggert", "wsv"]);
+    expect(c.servers.map((s) => s.name)).toEqual(["alice", "work"]);
     expect(c.source).toBe(p);
     expect(c.warnings).toEqual([]);
   });
@@ -198,7 +198,7 @@ describe("loadRunwayConfig", () => {
     const c = loadRunwayConfig(env);
     expect(c.mode).toBe("config");
     expect(c.servers[0]).toMatchObject({ name: "default", url: "https://runway.example.com", token: TOKEN_A });
-    expect(loadRunwayConfig({ ...env, RUNWAY_NAME: "wiggert" }).servers[0]!.name).toBe("wiggert");
+    expect(loadRunwayConfig({ ...env, RUNWAY_NAME: "alice" }).servers[0]!.name).toBe("alice");
     expect(() => loadRunwayConfig({ ...env, RUNWAY_APP_KEY: APP_KEY })).toThrow(/Use one/);
     expect(() => loadRunwayConfig({ HOME: dir, USERPROFILE: dir, RUNWAY_TOKEN: TOKEN_A })).toThrow(/RUNWAY_URL/);
     expect(() => loadRunwayConfig({ ...env, RUNWAY_URL: "http://runway.example.com" })).toThrow(/https/);

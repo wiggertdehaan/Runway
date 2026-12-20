@@ -24,9 +24,9 @@ beforeAll(async () => {
 });
 
 function turnOn() {
-  saveCfSettings({ enabled: true, token: "t".repeat(40), accountId: "a".repeat(32), teamDomain: "wsv.cloudflareaccess.com", emailDomains: "wsvdebreek.nl", originLocked: false });
+  saveCfSettings({ enabled: true, token: "t".repeat(40), accountId: "a".repeat(32), teamDomain: "work.cloudflareaccess.com", emailDomains: "example.org", originLocked: false });
   fake = new FakeCloudflare();
-  fake.zones = [{ id: "z1", name: "wsvdebreek.app" }, { id: "z2", name: "example.com" }];
+  fake.zones = [{ id: "z1", name: "example.app" }, { id: "z2", name: "example.com" }];
   setCloudflareApiFactory(() => fake);
   cfd = new FakeCfDocker();
   setCloudflaredDocker(cfd);
@@ -67,10 +67,10 @@ describe("with Cloudflare on", () => {
     turnOn();
     const r = await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "dashboard"], ["roles", "apps"]]);
     expect(loc(r)).toBe("/domains?saved=1#domains");
-    expect(listCfDomains()).toEqual([{ zoneId: "z1", name: "wsvdebreek.app", roles: ["dashboard", "apps"] }]);
-    expect(getSetting("base_domain")).toBe("wsvdebreek.app");
+    expect(listCfDomains()).toEqual([{ zoneId: "z1", name: "example.app", roles: ["dashboard", "apps"] }]);
+    expect(getSetting("base_domain")).toBe("example.app");
     await post("root", "/domains/add", [["zone_id", "z2"], ["roles", "apps"]]);
-    expect(getSetting("base_domain")).toBe("wsvdebreek.app"); // not overwritten
+    expect(getSetting("base_domain")).toBe("example.app"); // not overwritten
   });
 
   it("refuses an unknown zone and an empty role set", async () => {
@@ -82,19 +82,19 @@ describe("with Cloudflare on", () => {
 
   it("tunnel, then dry-run page, then sync creates the records", async () => {
     turnOn();
-    process.env.DASHBOARD_DOMAIN = "runway.wsvdebreek.app";
+    process.env.DASHBOARD_DOMAIN = "runway.example.app";
     await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "dashboard"], ["roles", "apps"]]);
     expect(loc(await post("root", "/domains/sync"))).toBe("/domains?error=tunnel");
     expect(loc(await post("root", "/domains/tunnel"))).toBe("/domains?saved=1#tunnel");
     expect(getSetting("cf_tunnel_id")).toBeTruthy();
     const a = createApp("root");
-    updateApp(a.id, { domain: "leden.wsvdebreek.app" } as never);
+    updateApp(a.id, { domain: "leden.example.app" } as never);
     const page = await (await get("/domains")).text();
-    expect(page).toContain("runway.wsvdebreek.app");
+    expect(page).toContain("runway.example.app");
     expect(page).toContain("will be created");
     expect(fake.records).toEqual([]); // viewing changed nothing
     expect(loc(await post("root", "/domains/sync"))).toMatch(/^\/domains\?sync=\d+#dns$/);
-    expect(fake.records.map((r) => r.name).sort()).toEqual(["leden.wsvdebreek.app", "runway.wsvdebreek.app"]);
+    expect(fake.records.map((r) => r.name).sort()).toEqual(["leden.example.app", "runway.example.app"]);
     expect(fake.records.every((r) => r.content.endsWith(".cfargotunnel.com"))).toBe(true);
     expect(cfd.state?.running).toBe(true);
     expect((await (await get("/domains")).text())).toContain("<strong>running</strong>");
@@ -103,7 +103,7 @@ describe("with Cloudflare on", () => {
 
   it("removing a domain removes Runway's records in it and logs", async () => {
     turnOn();
-    process.env.DASHBOARD_DOMAIN = "runway.wsvdebreek.app";
+    process.env.DASHBOARD_DOMAIN = "runway.example.app";
     await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "dashboard"]]);
     await post("root", "/domains/tunnel");
     await post("root", "/domains/sync");
@@ -130,7 +130,7 @@ describe("with Cloudflare on", () => {
 
   it("a failing connector is reported as a partial sync, DNS still done", async () => {
     turnOn();
-    process.env.DASHBOARD_DOMAIN = "runway.wsvdebreek.app";
+    process.env.DASHBOARD_DOMAIN = "runway.example.app";
     await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "dashboard"]]);
     await post("root", "/domains/tunnel");
     cfd.failStart = true;

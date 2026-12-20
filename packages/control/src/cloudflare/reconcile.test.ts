@@ -9,9 +9,9 @@ import { onRoutesChanged, routesChanged } from "./trigger.js";
 beforeAll(() => migrate());
 
 class D extends FakeCfDocker { get fail() { return this.failStart; } set fail(v: boolean) { this.failStart = v; } }
-const domains = [{ zoneId: "z1", name: "wsvdebreek.app", roles: ["dashboard" as const, "apps" as const] }];
-const apps = [{ domain: "leden.wsvdebreek.app", custom_domain: null, status: "running", cf_access: null, cf_access_domains: null }];
-const base = { domains, dashboardHost: "runway.wsvdebreek.app", apps, tunnelId: "tun-1", tunnelToken: "tok", access: { emailDomains: ["wsvdebreek.nl"], allowedIdps: [] } };
+const domains = [{ zoneId: "z1", name: "example.app", roles: ["dashboard" as const, "apps" as const] }];
+const apps = [{ domain: "leden.example.app", custom_domain: null, status: "running", cf_access: null, cf_access_domains: null }];
+const base = { domains, dashboardHost: "runway.example.app", apps, tunnelId: "tun-1", tunnelToken: "tok", access: { emailDomains: ["example.org"], allowedIdps: [] } };
 
 describe("buildIngress", () => {
   it("one rule per host to the gateway, sorted, ending in the 404 catch-all", () => {
@@ -30,8 +30,8 @@ describe("reconcileCloudflare", () => {
     const docker = new D();
     const r = await reconcileCloudflare({ ...base, api, docker });
     expect(r).toMatchObject({ hosts: 2, ingress: "ok", container: "started", errors: [] });
-    expect(api.ingress.get("tun-1")?.map((x) => x.hostname ?? x.service)).toEqual(["leden.wsvdebreek.app", "runway.wsvdebreek.app", "http_status:404"]);
-    expect(api.records.map((x) => x.name).sort()).toEqual(["leden.wsvdebreek.app", "runway.wsvdebreek.app"]);
+    expect(api.ingress.get("tun-1")?.map((x) => x.hostname ?? x.service)).toEqual(["leden.example.app", "runway.example.app", "http_status:404"]);
+    expect(api.records.map((x) => x.name).sort()).toEqual(["leden.example.app", "runway.example.app"]);
     expect(docker.state?.running).toBe(true);
   });
   it("a second run changes nothing", async () => {
@@ -64,7 +64,7 @@ describe("reconcileCloudflare", () => {
     const docker = new D();
     await reconcileCloudflare({ ...base, api, docker });
     await reconcileCloudflare({ ...base, api, docker, apps: [] });
-    expect(api.records.map((x) => x.name)).toEqual(["runway.wsvdebreek.app"]);
+    expect(api.records.map((x) => x.name)).toEqual(["runway.example.app"]);
     expect(api.ingress.get("tun-1")).toHaveLength(2);
   });
 });

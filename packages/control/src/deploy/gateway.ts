@@ -1,4 +1,5 @@
 import { mkdir, writeFile, unlink, access, readFile } from "node:fs/promises";
+import { servedOldNamesFor } from "./old-names-plan.js";
 import { join } from "node:path";
 import * as yaml from "js-yaml";
 import bcrypt from "bcryptjs";
@@ -79,6 +80,11 @@ export interface AppRouteConfig {
   cfAccess?: boolean;
   /** Proxies in front of Traefik; defaults to RUNWAY_PROXY_DEPTH. Only used with basic auth. */
   proxyDepth?: number;
+  /**
+   * Old names this app ALSO answers on (a public app whose owner chose "serve"). They join the
+   * app's own router, so the same middleware guards them. Filled from the database when left out.
+   */
+  servedHosts?: string[];
 }
 
 /**
@@ -184,6 +190,7 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
   const routers: Record<string, unknown> = {};
   const allDomains = [cfg.domain];
   if (cfg.customDomain) allDomains.push(cfg.customDomain);
+  for (const h of cfg.servedHosts ?? []) if (!allDomains.includes(h)) allDomains.push(h);
 
   // One router for every hostname of the app, so the same middleware
   // (forwardAuth for SSO apps, basicAuth otherwise) guards all of them.
@@ -196,7 +203,7 @@ export function buildAppRouteDoc(cfg: AppRouteConfig): Record<string, unknown> {
     service: routerKey,
     tls: {
       certResolver: "letsencrypt",
-      ...(cfg.customDomain
+      ...(allDomains.length > 1
         ? { domains: allDomains.map((d) => ({ main: d })) }
         : {}),
     },
@@ -261,7 +268,12 @@ export async function writeAppRoute(
   await mkdir(GATEWAY_CONFIG_DIR, { recursive: true });
   const path = join(GATEWAY_CONFIG_DIR, `${cfg.appId}.yml`);
   // With Cloudflare off this is false and the route is what it always was.
-  const full: AppRouteConfig = { ...cfg, cfAccess: cfg.cfAccess ?? appRouteNeedsCfAccess(cfg.appId) };
+  const full: AppRouteConfig = {
+    ...cfg,
+    cfAccess: cfg.cfAccess ?? appRouteNeedsCfAccess(cfg.appId),
+    // Old names a public app also serves; empty for everyone else.
+    servedHosts: cfg.servedHosts ?? servedOldNamesFor(cfg.appId),
+  };
   const text = yaml.dump(buildAppRouteDoc(full));
   if (opts.onlyIfChanged) {
     try {

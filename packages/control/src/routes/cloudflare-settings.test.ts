@@ -30,7 +30,7 @@ function post(who: string | null, path: string, fields: Record<string, string> =
 }
 const get = (path: string, who: string) => app.request(path, { headers: { cookie: `runway_session=${sessions[who]}` } });
 const loc = (r: Response) => r.headers.get("location");
-const valid = { enabled: "1", api_token: TOKEN, account_id: "a".repeat(32), team_domain: "wsv.cloudflareaccess.com", email_domains: "wsvdebreek.nl" };
+const valid = { enabled: "1", api_token: TOKEN, account_id: "a".repeat(32), team_domain: "work.cloudflareaccess.com", email_domains: "example.org" };
 
 describe("/settings Cloudflare card", () => {
   it("shows Off by default and never prints a stored token", async () => {
@@ -39,7 +39,7 @@ describe("/settings Cloudflare card", () => {
     const html = await (await get("/settings", "root")).text();
     expect(html).toContain("&#9679; On");
     expect(html).not.toContain(TOKEN);
-    expect(html).toContain("wsv.cloudflareaccess.com");
+    expect(html).toContain("work.cloudflareaccess.com");
   });
 });
 
