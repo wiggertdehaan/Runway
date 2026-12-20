@@ -5,7 +5,7 @@ import {
   insertPeriodicScan,
 } from "../db/periodic-scans.js";
 import { getSetting } from "../db/settings.js";
-import { assertSafeOutboundUrl } from "../util/ssrf-guard.js";
+import { pinnedFetch } from "../util/pinned-fetch.js";
 import {
   buildScanResult,
   effectiveThreshold,
@@ -101,10 +101,8 @@ async function notifyNewFindings(
   if (delta.newCriticals.length === 0 && delta.newHighs.length === 0) return;
   const url = getSetting("webhook_url");
   if (!url) return;
-  const check = await assertSafeOutboundUrl(url);
-  if (!check.ok) return;
   try {
-    await fetch(url, {
+    await pinnedFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -116,6 +114,7 @@ async function notifyNewFindings(
         timestamp: new Date().toISOString(),
       }),
       signal: AbortSignal.timeout(5000),
+      redirect: "error",
     });
   } catch {
     /* webhook failure must never break the sweep */

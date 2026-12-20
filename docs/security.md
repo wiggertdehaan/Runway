@@ -135,8 +135,17 @@ kept 90 days (at most 100,000), lines about people are never pruned.
   (`BUILDKIT_GC_KEEPSTORAGE`).
 - Health check paths and volume mount paths are validated against strict character
   allowlists, so they cannot carry a command or a path traversal.
-- Outbound requests Runway makes itself (the webhook, registry lookups, the KEV feed)
-  go through an SSRF guard that re-checks the address just before the request.
+- Outbound requests Runway makes itself (the webhook, registry lookups) go through
+  `pinnedFetch`: the name is resolved once, every address is checked against the private,
+  link-local, CGNAT, documentation, 6to4, Teredo, NAT64 and IPv4-in-IPv6 ranges, and the
+  connection is made to exactly those addresses (a name that answers differently a second
+  time, DNS rebinding, gets nothing). Redirects are never followed and the response is
+  bounded.
+- `RUN --mount=type=cache` caches are per app (`BUILDKIT_CACHE_MOUNT_NS=app-<id>`, set by
+  Runway and not changeable from a Dockerfile), so one app's build cannot read or poison
+  another's cache. The first build of an app after the upgrade starts with an empty cache.
+- Backups made with `scripts/backup-db.sh` are `600` in a `700` folder: they hold the same
+  secrets as the database.
 
 ## Running apps
 

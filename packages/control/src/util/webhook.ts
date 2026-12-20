@@ -1,5 +1,5 @@
 import { getSetting } from "../db/settings.js";
-import { assertSafeOutboundUrl } from "./ssrf-guard.js";
+import { pinnedFetch } from "./pinned-fetch.js";
 
 export async function notifyDeployFailure(
   appName: string,
@@ -9,14 +9,11 @@ export async function notifyDeployFailure(
   const url = getSetting("webhook_url");
   if (!url) return;
 
-  // Re-validate just before fetch to defeat DNS rebinding — a hostname
-  // that passed validation at save time could now resolve to an
-  // internal IP.
-  const check = await assertSafeOutboundUrl(url);
-  if (!check.ok) return;
+  // pinnedFetch checks the address and connects to exactly the addresses it checked
+  // (a name that passed at save time may resolve elsewhere now, and again a moment later).
 
   try {
-    await fetch(url, {
+    await pinnedFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -27,6 +24,7 @@ export async function notifyDeployFailure(
         timestamp: new Date().toISOString(),
       }),
       signal: AbortSignal.timeout(5000),
+      redirect: "error",
     });
   } catch {
     // Best-effort — don't let webhook failures break deploys
@@ -43,10 +41,8 @@ export async function notifyRebuildSummary(
 ): Promise<void> {
   const url = getSetting("webhook_url");
   if (!url) return;
-  const check = await assertSafeOutboundUrl(url);
-  if (!check.ok) return;
   try {
-    await fetch(url, {
+    await pinnedFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -55,6 +51,7 @@ export async function notifyRebuildSummary(
         timestamp: new Date().toISOString(),
       }),
       signal: AbortSignal.timeout(5000),
+      redirect: "error",
     });
   } catch {
     // Best-effort — a webhook failure must not affect the run.
@@ -72,14 +69,13 @@ export async function notifyAdminWebhook(
 ): Promise<void> {
   const url = getSetting("webhook_url");
   if (!url) return;
-  const check = await assertSafeOutboundUrl(url);
-  if (!check.ok) return;
   try {
-    await fetch(url, {
+    await pinnedFetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text, ...extra, timestamp: new Date().toISOString() }),
       signal: AbortSignal.timeout(5000),
+      redirect: "error",
     });
   } catch {
     // Best-effort — never break the caller.
