@@ -237,10 +237,12 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
       reportPhase("Packaging the project");
       let tarBuffer: Buffer;
       let skippedLinks: string[] = [];
+      let omittedSecrets: string[] = [];
       try {
         const packed = await tarProjectDetailed(root);
         tarBuffer = packed.buffer;
         skippedLinks = packed.skippedLinks;
+        omittedSecrets = packed.omittedSecrets;
       } catch (err: any) {
         return {
           content: [
@@ -261,6 +263,9 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
         `Uploaded ${(tarBuffer.length / 1024).toFixed(1)} KB from ${root}.`,
         skippedLinks.length > 0
           ? `Left out ${skippedLinks.length} symlink(s) that point outside the project: ${skippedLinks.slice(0, 5).join(", ")}${skippedLinks.length > 5 ? ", ..." : ""}.`
+          : "",
+        omittedSecrets.length > 0
+          ? `Left out ${omittedSecrets.length} credential file(s)/folder(s) on purpose, they never leave your machine: ${omittedSecrets.slice(0, 8).join(", ")}${omittedSecrets.length > 8 ? ", ..." : ""}. Give the app its secrets with runway_set_env.`
           : "",
         "",
         blocked

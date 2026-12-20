@@ -1,7 +1,9 @@
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { readdir, readlink } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join, relative, sep } from "node:path";
+import { homedir } from "node:os";
+import { join, relative, resolve, sep } from "node:path";
+import { realpathSync } from "node:fs";
 import { create as createTar } from "tar";
 
 // `ignore` ships CommonJS typings that trip up Node16 module resolution,
@@ -35,11 +37,67 @@ export function isSafeLinkTarget(relPath: string, target: string): boolean {
 }
 
 /**
+ * Files and folders that never leave the machine in a deploy, whatever the
+ * ignore files say: they hold credentials of the developer or of the agent
+ * that runs this tool, not of the app (an app gets its secrets from the
+ * Runway env, `runway_set_env`).
+ *
+ *   folders  .claude  .ssh  .aws
+ *   files    .mcp.json (holds RUNWAY_APP_KEY), .npmrc, .env and .env.* except
+ *            .env.example, *.pem, id_* without an extension (private keys such
+ *            as id_rsa and id_ed25519; a source file id_helper.py is not one)
+ *
+ * Matched at any depth, on the name only. `rel` uses `/` separators.
+ */
+const SECRET_DIRS = new Set([".claude", ".ssh", ".aws"]);
+
+export function isSecretPath(rel: string, isDir: boolean): boolean {
+  const parts = rel.split("/").filter(Boolean);
+  if (parts.slice(0, isDir ? parts.length : -1).some((p) => SECRET_DIRS.has(p))) return true;
+  if (isDir) return false;
+  const name = parts[parts.length - 1] ?? "";
+  if (name === ".mcp.json" || name === ".npmrc") return true;
+  if (name === ".env" || (name.startsWith(".env.") && name !== ".env.example")) return true;
+  if (name.toLowerCase().endsWith(".pem")) return true;
+  if (/^id_[^.]*$/.test(name)) return true;
+  return false;
+}
+
+/**
+ * Refuse a project root that is the home folder, the filesystem root, or a
+ * folder that contains the home folder: tarring those would upload SSH keys,
+ * cloud credentials and everything else the person owns.
+ */
+export function assertSafeProjectRoot(root: string, home: string = homedir()): void {
+  const real = (p: string) => {
+    try {
+      return realpathSync(resolve(p));
+    } catch {
+      return resolve(p);
+    }
+  };
+  const r = real(root);
+  const h = real(home);
+  const sepEnd = (p: string) => (p.endsWith(sep) ? p : p + sep);
+  if (r === h || sepEnd(h).startsWith(sepEnd(r))) {
+    throw new Error(
+      `Refusing to deploy ${root}: it is your home folder or contains it. ` +
+        `Pass the project folder itself as project_root.`
+    );
+  }
+}
+
+/**
  * Walk a directory and return every file path that survives the
  * ignore filters. Paths are returned relative to `root` and use
  * forward-slash separators so they can be fed directly to `tar`.
  */
-async function collectFiles(root: string, ig: IgnoreInstance, skippedLinks: string[]) {
+async function collectFiles(
+  root: string,
+  ig: IgnoreInstance,
+  skippedLinks: string[],
+  omittedSecrets: string[]
+) {
   const results: string[] = [];
 
   async function walk(dir: string) {
@@ -52,6 +110,11 @@ async function collectFiles(root: string, ig: IgnoreInstance, skippedLinks: stri
       // ignore() expects directories to end with a slash
       const candidate = entry.isDirectory() ? `${rel}/` : rel;
       if (ig.ignores(candidate)) continue;
+      // Credentials stay home, even when no ignore file mentions them.
+      if (isSecretPath(rel, entry.isDirectory())) {
+        omittedSecrets.push(entry.isDirectory() ? `${rel}/` : rel);
+        continue;
+      }
 
       if (entry.isDirectory()) {
         await walk(full);
@@ -135,6 +198,8 @@ export interface TarResult {
   fileCount: number;
   /** Symlinks left out because they point outside the project. */
   skippedLinks: string[];
+  /** Credential files and folders always left out (names only, never contents). */
+  omittedSecrets: string[];
 }
 
 /**
@@ -153,8 +218,10 @@ export async function tarProjectDetailed(
   }
 
   const ig = loadIgnore(root);
+  assertSafeProjectRoot(root);
   const skippedLinks: string[] = [];
-  const files = await collectFiles(root, ig, skippedLinks);
+  const omittedSecrets: string[] = [];
+  const files = await collectFiles(root, ig, skippedLinks, omittedSecrets);
 
   if (files.length === 0) {
     throw new Error("No files to upload (everything was ignored).");
@@ -181,7 +248,7 @@ export async function tarProjectDetailed(
     }
     chunks.push(buf);
   }
-  return { buffer: Buffer.concat(chunks), fileCount: files.length, skippedLinks };
+  return { buffer: Buffer.concat(chunks), fileCount: files.length, skippedLinks, omittedSecrets };
 }
 
 /** Same as tarProjectDetailed, returning only the tar. */
