@@ -210,3 +210,68 @@ describe("the Domains page layout", () => {
     expect(await (await get("/domains")).text()).toMatch(/\d{4}-\d\d-\d\d \d\d:\d\d UTC, no errors\./);
   });
 });
+
+describe("hosts beyond Universal SSL on the Domains page", () => {
+  async function setup() {
+    turnOn();
+    process.env.DASHBOARD_DOMAIN = "runway.example.app";
+    await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "dashboard"], ["roles", "apps"]]);
+    await post("root", "/domains/tunnel");
+    const a = createApp("root");
+    updateApp(a.id, { domain: "leden.runway.example.app" } as never);
+    return a.id;
+  }
+  it("shows a hard warning, Sync now refuses, 'Publish anyway' confirms and is audited", async () => {
+    const id = await setup();
+    const page = await (await get("/domains")).text();
+    expect(page).toContain('id="deep-warning"');
+    expect(page).toContain("leden.runway.example.app");
+    expect(page).toContain('name="confirm_deep_tls"');
+    expect(loc(await post("root", "/domains/sync"))).toBe("/domains?error=deep_host#dns");
+    expect(fake.records.map((r) => r.name)).toEqual(["runway.example.app"]);
+    expect(loc(await post("root", "/domains/sync", [["confirm_deep_tls", "1"]]))).toMatch(/^\/domains\?sync=\d+#dns$/);
+    expect(fake.records.map((r) => r.name).sort()).toEqual(["leden.runway.example.app", "runway.example.app"]);
+    expect(await (await get("/domains")).text()).not.toContain('id="deep-warning"');
+    expect(db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'cloudflare_deep_hosts_confirmed'").get()).toMatchObject({ n: 1 });
+    deleteSetting("cf_deep_tls_ack");
+    db.prepare("DELETE FROM apps WHERE id = ?").run(id);
+  });
+  it("no warning and no confirmation needed when ACM covers the host", async () => {
+    const id = await setup();
+    fake.certPacks["z1"] = [["*.runway.example.app"]];
+    expect(await (await get("/domains")).text()).not.toContain('id="deep-warning"');
+    expect(loc(await post("root", "/domains/sync"))).toMatch(/^\/domains\?sync=\d+#dns$/);
+    expect(fake.records.map((r) => r.name)).toContain("leden.runway.example.app");
+    db.prepare("DELETE FROM apps WHERE id = ?").run(id);
+  });
+  it("a base domain two levels under the zone is not saved without confirmation, and the Domains page warns", async () => {
+    turnOn();
+    await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "apps"]]);
+    expect(getSetting("base_domain")).toBe("example.app");
+    expect(loc(await post("root", "/settings", [["base_domain", "runway.example.app"]]))).toBe("/settings?error=deep_base&base=runway.example.app#domain");
+    expect(getSetting("base_domain")).toBe("example.app");
+    const s = await (await get("/settings?error=deep_base&base=runway.example.app")).text();
+    expect(s).toContain('id="deep-base"');
+    expect(s).toContain('name="confirm_deep_tls"');
+    await post("root", "/settings", [["base_domain", "runway.example.app"], ["confirm_deep_tls", "1"]]);
+    expect(getSetting("base_domain")).toBe("runway.example.app");
+    deleteSetting("cf_deep_tls_ack");
+    // saved without the confirmation having been remembered: the Domains page still warns
+    expect(await (await get("/domains")).text()).toContain('id="base-deep-warning"');
+  });
+  it("a base domain directly under the zone, or one ACM covers, saves without a question", async () => {
+    turnOn();
+    await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "apps"]]);
+    expect(loc(await post("root", "/settings", [["base_domain", "example.app"]]))).not.toContain("error=deep_base");
+    fake.certPacks["z1"] = [["*.runway.example.app"]];
+    expect(loc(await post("root", "/settings", [["base_domain", "runway.example.app"]]))).not.toContain("error=deep_base");
+    expect(getSetting("base_domain")).toBe("runway.example.app");
+  });
+  it("a failing certificate lookup (token without the right) counts as not covered", async () => {
+    turnOn();
+    await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "apps"]]);
+    fake.certPacks["z1"] = [["*.runway.example.app"]];
+    fake.certPacksFail = true;
+    expect(loc(await post("root", "/settings", [["base_domain", "runway.example.app"]]))).toContain("error=deep_base");
+  });
+});

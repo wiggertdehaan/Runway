@@ -1142,6 +1142,7 @@ apiRoutes.post("/cloudflare/sync", async (c) => {
       tunnel: r.container,
       dns: (r.dns?.actions ?? []).map((a) => ({ host: a.host, action: a.kind })),
       access: r.access ? { created: r.access.created.length, updated: r.access.updated.length, deleted: r.access.deleted.length } : null,
+      blocked: r.dns?.blocked ?? [],
       errors: r.errors,
     });
   } catch {
