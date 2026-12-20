@@ -80,10 +80,13 @@ describe("env values", () => {
     expect(html).toContain(`data-url="/apps/${appId}/env/DB_PASSWORD/value"`);
   });
 
+  /** What the Show button sends: our own page, the custom header. */
+  const own = { "x-requested-with": "runway", "sec-fetch-site": "same-origin" };
+
   it("are returned on request to the owner and to an admin, audited by key name only", async () => {
     db.exec("DELETE FROM audit_log");
     for (const who of ["olga", "root"]) {
-      const r = await get(`/apps/${appId}/env/DB_PASSWORD/value`, who);
+      const r = await get(`/apps/${appId}/env/DB_PASSWORD/value`, who, own);
       expect(r.status).toBe(200);
       expect(await r.json()).toEqual({ value: "hunter2-very-secret" });
       expect(r.headers.get("cache-control")).toBe("no-store");
@@ -94,13 +97,41 @@ describe("env values", () => {
     expect(JSON.stringify(rows)).not.toContain("hunter2");
   });
 
-  it("not to somebody else, not without a session, not to a cross-site request, not for a key that is not there", async () => {
-    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, "otto")).status).not.toBe(200);
-    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, null)).status).not.toBe(200);
-    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, "olga", { "sec-fetch-site": "cross-site" })).status).toBe(403);
-    expect((await get(`/apps/${appId}/env/NOPE/value`, "olga")).status).toBe(404);
-    expect((await get(`/apps/${appId}/env/constructor/value`, "olga")).status).toBe(404);
-    expect((await get(`/apps/nosuchapp/env/DB_PASSWORD/value`, "olga")).status).not.toBe(200);
+  it("not to somebody else, not without a session, not for a key that is not there", async () => {
+    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, "otto", own)).status).not.toBe(200);
+    expect((await get(`/apps/${appId}/env/DB_PASSWORD/value`, null, own)).status).not.toBe(200);
+    expect((await get(`/apps/${appId}/env/NOPE/value`, "olga", own)).status).toBe(404);
+    expect((await get(`/apps/${appId}/env/constructor/value`, "olga", own)).status).toBe(404);
+    expect((await get(`/apps/nosuchapp/env/DB_PASSWORD/value`, "olga", own)).status).not.toBe(200);
+  });
+
+  it("only our own page asks: not from a sister subdomain (same-site), not cross-site, not without the header", async () => {
+    db.exec("DELETE FROM audit_log");
+    const url = `/apps/${appId}/env/DB_PASSWORD/value`;
+    // a gehoste app on a sibling subdomain: same-site, the Lax cookie goes along, but it cannot add the header
+    expect((await get(url, "olga", { "sec-fetch-site": "same-site", "x-requested-with": "runway" })).status).toBe(403);
+    expect((await get(url, "olga", { "sec-fetch-site": "cross-site", "x-requested-with": "runway" })).status).toBe(403);
+    expect((await get(url, "olga", { "sec-fetch-site": "same-origin" })).status).toBe(403); // no header
+    expect((await get(url, "olga", { "sec-fetch-site": "none" })).status).toBe(403); // typed in the address bar
+    expect((await get(url, "olga")).status).toBe(403);
+    expect((await get(url, "olga", { "x-requested-with": "XMLHttpRequest", "sec-fetch-site": "same-origin" })).status).toBe(403);
+    // none of that wrote a line in the visitor's name
+    expect((db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'env_value_shown'").get() as { n: number }).n).toBe(0);
+  });
+
+  it("a loop of reveals writes one line a minute per person, app and variable", async () => {
+    db.exec("DELETE FROM audit_log");
+    for (let i = 0; i < 25; i++) expect((await get(`/apps/${appId}/env/API_KEY/value`, "olga", own)).status).toBe(200);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'env_value_shown'").get() as { n: number }).n).toBe(1);
+    // another variable is its own line
+    setEnvVars(appId, { FRESH_ONE: "v" });
+    await get(`/apps/${appId}/env/FRESH_ONE/value`, "olga", own);
+    expect((db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE action = 'env_value_shown'").get() as { n: number }).n).toBe(2);
+  });
+
+  it("the Show button sends exactly what the route wants", async () => {
+    const { CLIENT_JS } = await import("../ui/client.js");
+    expect(CLIENT_JS).toContain("'X-Requested-With': 'runway'");
   });
 });
 

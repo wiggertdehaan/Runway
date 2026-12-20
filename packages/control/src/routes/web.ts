@@ -2699,16 +2699,40 @@ webRoutes.post("/apps/:id/description", async (c) => {
  * read by an extension or a screen-share): they are fetched here when somebody asks, and the request is
  * audited (key name only). requireAppAccess has already limited /apps/:id/* to admins and the app's owner.
  */
+const envRevealSeen = new Map<string, number>();
+/** One audit line per person, app and variable per minute: a reveal is recorded, a loop of them is not a flood. */
+function shouldAuditEnvReveal(userId: string, appId: string, key: string, now = Date.now()): boolean {
+  const k = `${userId}|${appId}|${key}`;
+  const last = envRevealSeen.get(k);
+  if (last !== undefined && now - last < 60_000) return false;
+  if (envRevealSeen.size >= 2000) {
+    for (const [kk, t] of envRevealSeen) if (now - t >= 60_000) envRevealSeen.delete(kk);
+    if (envRevealSeen.size >= 2000) envRevealSeen.clear();
+  }
+  envRevealSeen.set(k, now);
+  return true;
+}
+
 webRoutes.get("/apps/:id/env/:key/value", (c) => {
   const user = c.get("user");
   const app = getApp(c.req.param("id"));
   if (!app) return c.json({ error: "not found" }, 404);
-  // A page of another site must not be able to read it, even with our cookie (SameSite already says no).
-  if (c.req.header("sec-fetch-site") === "cross-site") return c.json({ error: "forbidden" }, 403);
+  // Only our own page, by its own request. A page of an app on a sister subdomain is "same-site" and the Lax
+  // cookie goes along with its fetch, so SameSite alone does not stop it: it could make the browser of an
+  // administrator ask here in a loop and fill the audit log with lines in that person's name. A custom header
+  // cannot be added to a cross-origin request without a preflight that this route never answers, and the
+  // browser says where the request came from.
+  const site = c.req.header("sec-fetch-site");
+  if ((site !== undefined && site !== "same-origin") || c.req.header("x-requested-with") !== "runway") {
+    return c.json({ error: "forbidden" }, 403);
+  }
   const key = c.req.param("key");
   const env = getEnvVars(app.id);
   if (!Object.prototype.hasOwnProperty.call(env, key)) return c.json({ error: "not found" }, 404);
-  logAudit(user.id, user.username, "env_value_shown", { detail: `app=${app.id} key=${key}` });
+  // After the checks above, and at most once a minute per person, app and variable.
+  if (shouldAuditEnvReveal(user.id, app.id, key)) {
+    logAudit(user.id, user.username, "env_value_shown", { detail: `app=${app.id} key=${key}` });
+  }
   return c.json({ value: env[key] }, 200, { "Cache-Control": "no-store" });
 });
 

@@ -157,7 +157,7 @@ function toggleSecret(btn) {
   }
   // The value is not in the page: it is fetched when somebody asks, and not kept in the DOM after Hide.
   btn.disabled = true;
-  fetch(btn.getAttribute('data-url'), { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+  fetch(btn.getAttribute('data-url'), { credentials: 'same-origin', headers: { 'Accept': 'application/json', 'X-Requested-With': 'runway' } })
     .then(function(r) { if (!r.ok) throw new Error('no'); return r.json(); })
     .then(function(j) { code.textContent = j.value; btn.textContent = 'Hide'; })
     .catch(function() { btn.textContent = 'Unavailable'; setTimeout(function() { btn.textContent = 'Show'; }, 1500); })
