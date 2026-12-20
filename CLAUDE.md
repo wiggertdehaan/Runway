@@ -796,6 +796,27 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
   cut, wrapped in `<untrusted_text>` that the text cannot close. A new tool that returns
   app output must use `fenceUntrusted` / `cleanDeep`, never `JSON.stringify(raw)`.
 
+### Infrastructure hardening (security series C)
+- BuildKit cache mounts are namespaced per app: `buildctlArgs` always passes
+  `build-arg:BUILDKIT_CACHE_MOUNT_NS=app-<id>` and `cacheNamespace` is a REQUIRED field of
+  `BuildOptions`. Never run a build without it, and never let a caller's build-args set it.
+- Expiry columns that hold ISO text (`sessions`, `preauth_sessions`) are compared with
+  `datetime(expires_at) > datetime('now')`, never as raw text: `'T'` sorts after `' '`, so a
+  raw comparison keeps a dead session alive until midnight UTC. New expiry columns: epoch
+  milliseconds as INTEGER (like `sso_sessions`).
+- `scripts/egress-rules.sh enable` installs a systemd unit (`runway-egress.service`) so the
+  rules survive reboots and Docker restarts; `install.sh` runs it for a NEW installation
+  (`FRESH_INSTALL`), not for an update. Options go into the unit's `ExecStart`, which runs as
+  root: they are validated as plain addresses, and a failed check inside `$(...)` must be
+  followed by `|| exit 1` (errexit does not reach into a command substitution).
+- Outbound requests to a URL somebody configured go through `util/pinned-fetch.ts`
+  (`pinnedFetch`), never a bare `fetch`: it checks the resolved addresses with
+  `assertSafeOutboundUrl` and connects to those same addresses, refuses redirects and bounds
+  the body. `isPrivateIp` judges IPv6 by its numbers (`util/ipv6.ts`), so every spelling and
+  every IPv4-in-IPv6 form gets the same answer. Not yet covered: the OAuth token endpoint
+  (provider URLs are fixed) and the skills importer (`skills/registry.ts`, admin only).
+- `scripts/backup-db.sh` runs under `umask 077` and sets 700 / 600 explicitly.
+
 ## Migrations
 
 `packages/control/src/db/index.ts` runs `migrate()` on startup. It

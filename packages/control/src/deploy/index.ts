@@ -277,6 +277,7 @@ export async function deployApp(input: DeployInput): Promise<DeployResult> {
 
   const build = await buildImageFromTar(tarBuffer ?? tar, {
     imageTag,
+    cacheNamespace: app.id,
     noCache: input.noCache,
     dockerfileOverride: input.basePlan?.dockerfile,
     buildArgs: input.basePlan?.buildArgs,

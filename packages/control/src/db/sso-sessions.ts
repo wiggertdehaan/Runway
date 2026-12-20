@@ -67,7 +67,7 @@ export function redeemSsoTicket(
     | undefined;
   if (!row) return undefined;
   const alive = db
-    .prepare(`SELECT 1 AS ok FROM sessions WHERE token = ? AND user_id = ? AND expires_at > datetime('now')`)
+    .prepare(`SELECT 1 AS ok FROM sessions WHERE token = ? AND user_id = ? AND datetime(expires_at) > datetime('now')`)
     .get(row.parent_token, row.user_id);
   if (!alive) return undefined;
   return { appId: row.app_id, userId: row.user_id, parentToken: row.parent_token };
@@ -99,7 +99,7 @@ export function getSsoSession(
     .prepare(
       `SELECT s.app_id, s.user_id
          FROM sso_sessions s
-         JOIN sessions p ON p.token = s.parent_token AND p.expires_at > datetime('now')
+         JOIN sessions p ON p.token = s.parent_token AND datetime(p.expires_at) > datetime('now')
         WHERE s.hash = ? AND s.host = ? AND s.expires_at > ?`
     )
     .get(hashToken(raw), host, now) as { app_id: string; user_id: string } | undefined;

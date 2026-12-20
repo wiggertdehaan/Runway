@@ -248,6 +248,91 @@ describe("scripts/egress-rules.sh", () => {
     expect(existsSync(join(state, "log"))).toBe(false);
   });
 
+  describe("enable / disable (persistent across reboots)", () => {
+    let units: string;
+    const FAKE_SYSTEMCTL = `#!/usr/bin/env bash
+echo "systemctl $*" >> "$FAKE_IPT_STATE/systemctl.log"
+`;
+    beforeEach(() => {
+      units = join(dir, "units");
+      mkdirSync(units);
+      writeFileSync(join(bin, "systemctl"), FAKE_SYSTEMCTL);
+      chmodSync(join(bin, "systemctl"), 0o755);
+    });
+    const env = () => ({ RUNWAY_EGRESS_UNIT_DIR: units, RUNWAY_EGRESS_SYSTEMCTL: join(bin, "systemctl") });
+    const sysLog = () => readFileSync(join(state, "systemctl.log"), "utf8").trim().split("\n");
+
+    it("enable writes the unit, reloads systemd and enables it now, so the rules also come back at boot", () => {
+      const r = run(["enable"], env());
+      expect(r.code, r.err).toBe(0);
+      const unit = readFileSync(join(units, "runway-egress.service"), "utf8");
+      expect(unit).toMatch(/ExecStart=.*egress-rules\.sh apply$/m);
+      expect(unit).toMatch(/ExecStop=.*egress-rules\.sh remove$/m);
+      expect(unit).toContain("After=docker.service");
+      expect(unit).toContain("WantedBy=multi-user.target");
+      expect(sysLog()).toEqual(["systemctl daemon-reload", "systemctl enable --now runway-egress.service"]);
+    });
+
+    it("carries --allow-dns, --allow-net and --no-host-guard into the unit, so a reboot keeps the same rules", () => {
+      const r = run(["enable", "--allow-dns", "10.0.0.2", "--allow-net", "10.20.0.0/24", "--no-host-guard"], env());
+      expect(r.code, r.err).toBe(0);
+      const unit = readFileSync(join(units, "runway-egress.service"), "utf8");
+      expect(unit).toMatch(/ExecStart=.*apply --allow-dns 10\.0\.0\.2 --allow-net 10\.20\.0\.0\/24 --no-host-guard$/m);
+    });
+
+    it("refuses an option that is not a plain address, and writes nothing (the line runs as root)", () => {
+      for (const bad of [["--allow-dns", "1.1.1.1;touch /tmp/x"], ["--allow-net", "10.0.0.0/8 $(id)"], ["--allow-net", "evil.example"]]) {
+        const r = run(["enable", ...bad], env());
+        expect(r.code, bad.join(" ")).toBe(1);
+      }
+      expect(existsSync(join(units, "runway-egress.service"))).toBe(false);
+      expect(existsSync(join(state, "systemctl.log"))).toBe(false);
+    });
+
+    it("persist carries the options too, and still installs nothing", () => {
+      const r = run(["persist", "--allow-net", "10.20.0.0/24"]);
+      expect(r.out).toMatch(/ExecStart=.*apply --allow-net 10\.20\.0\.0\/24$/m);
+      expect(existsSync(join(units, "runway-egress.service"))).toBe(false);
+    });
+
+    it("says so when there is no systemd, instead of pretending", () => {
+      const r = run(["enable"], { RUNWAY_EGRESS_UNIT_DIR: units, RUNWAY_EGRESS_SYSTEMCTL: "no-such-systemctl" });
+      expect(r.code).toBe(1);
+      expect(r.err).toContain("no systemd");
+    });
+
+    it("disable stops and removes the unit and the rules", () => {
+      run(["apply"]);
+      run(["enable"], env());
+      expect(chain("RUNWAY-EGRESS")).not.toBeNull();
+      const r = run(["disable"], env());
+      expect(r.code, r.err).toBe(0);
+      expect(existsSync(join(units, "runway-egress.service"))).toBe(false);
+      expect(chain("RUNWAY-EGRESS")).toBeNull();
+      expect(sysLog()).toContain("systemctl disable --now runway-egress.service");
+    });
+  });
+
+  describe("install.sh", () => {
+    const INSTALL = fileURLToPath(new URL("../../../../install.sh", import.meta.url));
+    const text = readFileSync(INSTALL, "utf8");
+    it("is valid bash", () => {
+      expect(spawnSync("bash", ["-n", INSTALL]).status).toBe(0);
+    });
+    it("turns egress rules on for a new installation and leaves an existing one as it was", () => {
+      expect(text).toMatch(/\$\{RUNWAY_EGRESS:-\$\{FRESH_INSTALL:-0\}\}/);
+      // the clone branch is the fresh one, the existing-checkout branch is not
+      expect(text.indexOf("FRESH_INSTALL=0")).toBeLessThan(text.indexOf("FRESH_INSTALL=1"));
+      expect(text).toMatch(/git clone[^\n]*\n/);
+      const fresh1 = text.indexOf("FRESH_INSTALL=1");
+      expect(text.slice(fresh1, fresh1 + 120)).toContain("git clone");
+    });
+    it("uses the persistent command and warns when there is no systemd", () => {
+      expect(text).toContain('egress-rules.sh" enable');
+      expect(text).toContain("NOT kept across a reboot");
+    });
+  });
+
   it("rejects an unknown argument", () => {
     const r = run(["bogus"]);
     expect(r.code).toBe(1);

@@ -1,4 +1,5 @@
 import { assertSafeOutboundUrl, type SsrfCheckResult } from "../util/ssrf-guard.js";
+import { pinnedFetch } from "../util/pinned-fetch.js";
 import { parseExactTag, type ImageRef, type TagSource } from "./base-images.js";
 
 /**
@@ -105,7 +106,7 @@ async function ociTags(ref: ImageRef, deps: Required<RegistryDeps>): Promise<str
 
 export function createTagSource(deps: RegistryDeps = {}): TagSource {
   const d: Required<RegistryDeps> = {
-    fetchFn: deps.fetchFn ?? fetch,
+    fetchFn: deps.fetchFn ?? (pinnedFetch as unknown as typeof fetch),
     guard: deps.guard ?? assertSafeOutboundUrl,
     now: deps.now ?? Date.now,
   };

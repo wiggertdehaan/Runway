@@ -84,3 +84,46 @@ describe("isPrivateIp — invalid input", () => {
     expect(isPrivateIp("999.999.999.999")).toBe(true);
   });
 });
+
+describe("isPrivateIp: ranges the first version missed", () => {
+  it("flags the IPv4 special-purpose ranges", () => {
+    for (const ip of ["198.18.0.1", "198.19.255.254", "192.0.0.8", "192.0.2.5", "198.51.100.9", "203.0.113.200", "192.88.99.1"]) {
+      expect(isPrivateIp(ip), ip).toBe(true);
+    }
+    for (const ip of ["198.17.255.255", "198.20.0.1", "192.0.1.1", "192.0.3.1", "93.184.216.34"]) {
+      expect(isPrivateIp(ip), ip).toBe(false);
+    }
+  });
+
+  it("flags IPv6 forms that carry an IPv4 address, in every spelling", () => {
+    for (const ip of [
+      "::ffff:7f00:1", // mapped loopback, hex form
+      "::ffff:127.0.0.1",
+      "0:0:0:0:0:ffff:a9fe:a9fe", // mapped metadata address, long form
+      "::ffff:169.254.169.254",
+      "::127.0.0.1", // IPv4-compatible
+      "::a00:1", // IPv4-compatible 10.0.0.1
+      "64:ff9b::7f00:1", // NAT64 of loopback
+      "64:ff9b::169.254.169.254",
+      "64:ff9b::a9fe:a9fe",
+      "64:ff9b:1::1", // local-use NAT64
+    ]) {
+      expect(isPrivateIp(ip), ip).toBe(true);
+    }
+    // NAT64 of a public address and a mapped public address are fine
+    expect(isPrivateIp("64:ff9b::5db8:d822")).toBe(false); // 93.184.216.34
+    expect(isPrivateIp("::ffff:93.184.216.34")).toBe(false);
+  });
+
+  it("flags 6to4, Teredo, site-local, documentation, discard, multicast and unspecified", () => {
+    for (const ip of ["2002:7f00:1::1", "2002:a9fe:a9fe::", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "fec0::1", "feff::1", "2001:db8::1", "100::1", "ff02::1", "::", "::1", "2001:1::1", "FE80::1%eth0"]) {
+      expect(isPrivateIp(ip), ip).toBe(true);
+    }
+  });
+
+  it("still allows ordinary public IPv6", () => {
+    for (const ip of ["2606:4700:4700::1111", "2a00:1450:4001:81b::200e", "2001:4860:4860::8888"]) {
+      expect(isPrivateIp(ip), ip).toBe(false);
+    }
+  });
+});
