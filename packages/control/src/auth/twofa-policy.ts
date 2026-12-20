@@ -71,11 +71,15 @@ export function methodOf(policy: Policy, user: PolicyUser): "totp" | "sso" | "no
 }
 
 /**
- * After an SSO login, is the TOTP step still owed? Only when the rule covers
- * the person, SSO does not count, and they have TOTP to give.
+ * After an SSO login, is the TOTP step still owed? Yes whenever the person has
+ * TOTP, unless the administrator has made the rule cover them AND said that an
+ * SSO sign-in counts as the second factor. With the rule off (the default) a
+ * person who set up an authenticator keeps being asked for it: a second factor
+ * you turned on yourself must not disappear because you came in through Google.
  */
 export function ssoNeedsTotpStep(policy: Policy, user: PolicyUser): boolean {
-  return ruleApplies(policy, user) && !policy.ssoCounts && hasTotp(user);
+  if (!hasTotp(user)) return false;
+  return !(ruleApplies(policy, user) && policy.ssoCounts);
 }
 
 /**

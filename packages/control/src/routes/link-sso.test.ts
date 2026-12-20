@@ -6,12 +6,28 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { flowCookie } from "./oauth-test-util.js";
 import { app } from "../app.js";
 import { db, migrate } from "../db/index.js";
+import { createHmac } from "node:crypto";
 import { createSession } from "../db/sessions.js";
-import { createUser, createOAuthUser, getUser, getUserByEmail, setUserEmail, setPassword } from "../db/users.js";
+import { clearTotp, commitTotp, setTotpPending, createUser, createOAuthUser, getUser, getUserByEmail, setUserEmail, setPassword } from "../db/users.js";
 import { setSetting } from "../db/settings.js";
 import { decideLink, canUnlink } from "../auth/oauth-link.js";
+
+const SECRET = "JBSWY3DPEHPK3PXP";
+function codeFor(secret: string, now = Date.now()): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const ch of secret) bits += alphabet.indexOf(ch).toString(2).padStart(5, "0");
+  const bytes = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(now / 1000 / 30)));
+  const h = createHmac("sha1", bytes).update(counter).digest();
+  const o = h[h.length - 1]! & 15;
+  const n = ((h[o]! & 0x7f) << 24) | (h[o + 1]! << 16) | (h[o + 2]! << 8) | h[o + 3]!;
+  return String(n % 1_000_000).padStart(6, "0");
+}
 
 const CSRF = "test-csrf-token";
 const BASE = { origin: "http://localhost:3000" };
@@ -55,18 +71,22 @@ function post(path: string, tok: string, body: Record<string, string> = {}) {
 async function startLink(tok: string) {
   const r = await post("/account/link/google", tok);
   const set = r.headers.getSetCookie?.() ?? [];
-  return { r, linkCookie: set.find((c) => c.startsWith("runway_oauth_link=")) };
+  const flowCookieHeader = set.find((c) => c.startsWith("runway_oauth="));
+  const flow = db.prepare("SELECT link_user_id, session_hash FROM oauth_flows ORDER BY rowid DESC LIMIT 1").get() as
+    | { link_user_id: string | null; session_hash: string | null }
+    | undefined;
+  return { r, flowCookieHeader, flow };
 }
 
 /** Finish the flow as the given session, with the link flag set. */
-async function linkCallback(tok: string, claims: Record<string, unknown>, linkUser: string) {
+async function linkCallback(tok: string, claims: Record<string, unknown>, linkUser: string, flowSession: string = tok) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () =>
       new Response(JSON.stringify({ id_token: jwt({ nonce: "N", ...claims }), access_token: "a" }), { status: 200 })
     )
   );
-  const ck = `${cookie(tok)}; runway_oauth_state=S; runway_oauth_nonce=N; runway_oauth_pkce=V; runway_oauth_link=${linkUser}`;
+  const ck = `${cookie(tok)}; ${flowCookie({ linkUserId: linkUser, sessionToken: flowSession })}`;
   return app.request(`/auth/google/callback?state=S&code=C`, { headers: { cookie: ck } });
 }
 const g = (email: string, extra: Record<string, unknown> = {}) => ({ sub: `g-${email}`, email, email_verified: true, ...extra });
@@ -82,9 +102,13 @@ describe("starting the link", () => {
   });
 
   it("sends a signed-in member to the provider with a link flag for their account", async () => {
-    const { r, linkCookie } = await startLink(sam.tok);
+    const { r, flowCookieHeader, flow } = await startLink(sam.tok);
     expect(loc(r)).toContain("accounts.google.com");
-    expect(linkCookie).toContain(`runway_oauth_link=${sam.id}`);
+    // The account to link is stored on the server, not in a cookie the browser can edit.
+    expect(flowCookieHeader).toContain("runway_oauth=");
+    expect(flow?.link_user_id).toBe(sam.id);
+    expect(flow?.session_hash).toBeTruthy();
+    expect(r.headers.getSetCookie().join(";")).not.toContain(sam.id);
   });
 
   it("is a POST: a plain GET cannot start it", async () => {
@@ -122,7 +146,7 @@ describe("the callback in link mode", () => {
       )
     );
     const r = await app.request("/auth/google/callback?state=S&code=C", {
-      headers: { cookie: "runway_oauth_state=S; runway_oauth_nonce=N; runway_oauth_pkce=V" },
+      headers: { cookie: flowCookie() },
     });
     expect(loc(r)).toBe("/");
     expect(audit("login_oauth")[0]?.username).toBe("sam");
@@ -170,6 +194,23 @@ describe("the callback in link mode", () => {
     expect(getUser(adminId)!.oauth_sub).toBeNull();
   });
 
+  it("a flow started in another session of the same account does not finish here", async () => {
+    const other = createSession(sam.id).token;
+    const r = await linkCallback(sam.tok, g("sam@corp.example"), sam.id, other);
+    expect(loc(r)).toBe("/account?link_error=session");
+    expect(getUser(sam.id)!.oauth_sub).toBeNull();
+  });
+
+  it("a flow cannot be replayed: the callback uses it up", async () => {
+    const ck = `${cookie(sam.tok)}; ${flowCookie({ linkUserId: sam.id, sessionToken: sam.tok })}`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ id_token: jwt({ nonce: "N", ...g("sam@corp.example") }), access_token: "a" }), { status: 200 }))
+    );
+    expect(loc(await app.request("/auth/google/callback?state=S&code=C", { headers: { cookie: ck } }))).toBe("/account?linked=1");
+    expect(loc(await app.request("/auth/google/callback?state=S&code=C", { headers: { cookie: ck } }))).toContain("error=oauth_state");
+  });
+
   it("without a session at all it links nothing", async () => {
     const r = await linkCallback("no-such-token", g("sam@corp.example"), sam.id);
     expect(loc(r)).toBe("/account?link_error=session");
@@ -178,7 +219,7 @@ describe("the callback in link mode", () => {
   it("rejects a wrong state like a normal login", async () => {
     vi.stubGlobal("fetch", vi.fn());
     const r = await app.request("/auth/google/callback?state=BAD&code=C", {
-      headers: { cookie: `${cookie(sam.tok)}; runway_oauth_state=S; runway_oauth_nonce=N; runway_oauth_pkce=V; runway_oauth_link=${sam.id}` },
+      headers: { cookie: `${cookie(sam.tok)}; ${flowCookie({ linkUserId: sam.id, sessionToken: sam.tok })}` },
     });
     expect(loc(r)).toBe("/account?link_error=state");
   });
@@ -235,8 +276,30 @@ describe("the account page", () => {
 });
 
 describe("an admin sets the address", () => {
+  beforeEach(() => {
+    db.exec("DELETE FROM used_totp_counters");
+    setTotpPending(adminId, SECRET);
+    commitTotp(adminId);
+  });
+  afterEach(() => clearTotp(adminId));
+
+  it("without their own 2FA a hijacked admin session cannot hand out a sign-in address", async () => {
+    clearTotp(adminId);
+    const other = await createUser("other-admin", "pw-other-123456", "admin");
+    const r = await post(`/users/${other.id}/email`, adminTok, { email: "attacker@corp.example" });
+    expect(loc(r)).toBe("/users?error=email_needs_2fa");
+    expect(getUser(other.id)!.email).toBeNull();
+  });
+
+  it("a wrong or missing code changes nothing", async () => {
+    const other = await createUser("other-admin", "pw-other-123456", "admin");
+    expect(loc(await post(`/users/${other.id}/email`, adminTok, { email: "attacker@corp.example" }))).toBe("/users?error=1");
+    expect(loc(await post(`/users/${other.id}/email`, adminTok, { email: "attacker@corp.example", code: "000000" }))).toBe("/users?error=1");
+    expect(getUser(other.id)!.email).toBeNull();
+  });
+
   it("on /users, with an audit line", async () => {
-    const r = await post(`/users/${sam.id}/email`, adminTok, { email: "Sam@Corp.Example" });
+    const r = await post(`/users/${sam.id}/email`, adminTok, { email: "Sam@Corp.Example", code: codeFor(SECRET) });
     expect(loc(r)).toBe("/users");
     expect(getUser(sam.id)!.email).toBe("sam@corp.example");
     expect(audit("user_email_set")[0]).toMatchObject({ username: "root", detail: "email=sam@corp.example" });

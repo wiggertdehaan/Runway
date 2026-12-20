@@ -126,6 +126,9 @@ function actions(row: PersonRow, ctx: PeopleContext): string {
          <label class="meta" for="email-${escapeHtml(row.id)}">Email for Google/Microsoft sign-in (empty removes it)</label>
          <span class="flex">
            <input type="email" id="email-${escapeHtml(row.id)}" name="email" value="${escapeHtml(row.email ?? "")}" placeholder="name@example.com" maxlength="254" />
+         </span>
+         <span class="flex">
+           <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="Your own 6-digit code (to set an address)" />
            <button type="submit" class="ghost">Save email</button>
          </span>
        </form>`;
@@ -165,6 +168,8 @@ export function peopleError(code: string | undefined): string {
       ? "Refused: that would leave zero admins. Make another user an admin first."
       : code === "needs_2fa"
         ? "Turn on 2FA on your own account before resetting it for others."
+        : code === "email_needs_2fa"
+          ? "Turn on 2FA on your own account before setting a sign-in address for someone: whoever controls that address can sign in as that person."
         : code === "email_invalid"
           ? "That is not a valid email address."
           : code === "email_taken"

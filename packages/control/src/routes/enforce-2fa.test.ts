@@ -4,6 +4,7 @@
  * counting on and off, forced enrolment and admin reset. In-memory database.
  */
 import { createHmac } from "node:crypto";
+import { flowCookie } from "./oauth-test-util.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { app } from "../app.js";
@@ -308,7 +309,7 @@ describe("SSO counts as 2FA", () => {
       )
     );
     return app.request("/auth/google/callback?state=S&code=C", {
-      headers: { cookie: "runway_oauth_state=S; runway_oauth_nonce=N; runway_oauth_pkce=V" },
+      headers: { cookie: flowCookie() },
     });
   }
   const sessionCookie = (r: Response) => /runway_session=([^;]+)/.exec(r.headers.get("set-cookie") ?? "")?.[1];
@@ -334,6 +335,13 @@ describe("SSO counts as 2FA", () => {
     expect(loc(await get("/", tok))).toBe(REQUIRED);
   });
 
+  it("rule off (the default): a person with TOTP is still asked for it after SSO", async () => {
+    setUserEmail(U.tina!.id, "tina@corp.example");
+    const r = await ssoLogin("tina@corp.example");
+    expect(loc(r)).toBe("/login/2fa");
+    expect(sessionCookie(r)).toBeUndefined();
+  });
+
   it("off, with TOTP: SSO is followed by the 2FA screen and no session yet", async () => {
     setSetting("require_2fa", "all");
     setSetting("sso_counts_as_2fa", "0");
@@ -353,11 +361,20 @@ describe("SSO counts as 2FA", () => {
     expect((await get("/", tok)).status).toBe(200);
   });
 
-  it("off but the rule does not cover the person: SSO behaves as before", async () => {
+  it("the rule does not cover the person but they have TOTP: SSO still asks for it", async () => {
     setSetting("require_2fa", "admins");
     setSetting("sso_counts_as_2fa", "0");
     setUserEmail(U.tina!.id, "tina@corp.example");
     const r = await ssoLogin("tina@corp.example");
+    expect(loc(r)).toBe("/login/2fa");
+    expect(sessionCookie(r)).toBeUndefined();
+  });
+
+  it("the rule does not cover the person and they have no TOTP: SSO behaves as before", async () => {
+    setSetting("require_2fa", "admins");
+    setSetting("sso_counts_as_2fa", "0");
+    setUserEmail(U.sam!.id, "sam@corp.example");
+    const r = await ssoLogin("sam@corp.example");
     expect(loc(r)).toBe("/");
     expect(sessionCookie(r)).toBeTruthy();
   });

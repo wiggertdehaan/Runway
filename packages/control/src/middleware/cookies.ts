@@ -84,6 +84,38 @@ export function expireLegacySessionCookie(c: Context, force = false): void {
   }
 }
 
+/**
+ * Short-lived helper cookies (pre-auth marker, return path, OAuth flow id).
+ * Over HTTPS they get the same `__Host-` treatment as the session: a hosted
+ * app on a sibling subdomain cannot plant one with Domain=<parent> (cookie
+ * tossing), because the browser refuses to store or overwrite a `__Host-`
+ * cookie that way. Only the prefixed name is read over HTTPS.
+ */
+export function hostCookieName(plain: string, secure: boolean): string {
+  return secure ? `__Host-${plain}` : plain;
+}
+
+export function readHostCookie(c: Context, plain: string): string | undefined {
+  return getCookie(c, hostCookieName(plain, isSecureRequest(c))) || undefined;
+}
+
+export function setHostCookie(c: Context, plain: string, value: string, maxAgeSeconds: number): void {
+  const secure = isSecureRequest(c);
+  setCookie(c, hostCookieName(plain, secure), value, {
+    httpOnly: true,
+    sameSite: "Lax",
+    path: "/",
+    maxAge: maxAgeSeconds,
+    secure,
+    // No `domain`: required for `__Host-`, and host-only is what we want.
+  });
+}
+
+export function deleteHostCookie(c: Context, plain: string): void {
+  const secure = isSecureRequest(c);
+  deleteCookie(c, hostCookieName(plain, secure), { path: "/", secure });
+}
+
 export function ssoCookieOptions(secure: boolean) {
   return {
     httpOnly: true,
