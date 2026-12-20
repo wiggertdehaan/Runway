@@ -367,3 +367,22 @@ describe("extractTarSafe", () => {
     expect(readFileSync(join(dest, "a.txt"), "utf8")).toBe("a");
   });
 });
+
+describe("backslashes (Linux does not treat them as a separator)", () => {
+  it("a member name with a backslash is refused, so depth is only ever counted on '/'", () => {
+    for (const path of ["a\\b\\c", "..\\x", "dir/a\\b", "a\\", "C:\\x"]) {
+      expect(codeOf(() => check({ path, type: "File" })), path).toBe("path");
+    }
+  });
+  it("the case from the review: a symlink named a\\b\\c -> ../.. looks two folders deep but sits in the root", () => {
+    expect(codeOf(() => check({ path: "a\\b\\c", type: "SymbolicLink", linkpath: "../.." }))).toBe("path");
+  });
+  it("a link target with a backslash is refused for symlinks and hard links", () => {
+    expect(codeOf(() => check({ path: "d/l", type: "SymbolicLink", linkpath: "..\\..\\etc" }))).toBe("link");
+    expect(codeOf(() => check({ path: "d/l", type: "Link", linkpath: "x\\y" }))).toBe("link");
+  });
+  it("ordinary names and links are untouched", () => {
+    expect(codeOf(() => check({ path: "src/app.js", type: "File" }))).toBeNull();
+    expect(codeOf(() => check({ path: "d/l", type: "SymbolicLink", linkpath: "../x" }))).toBeNull();
+  });
+});
