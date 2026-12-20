@@ -228,15 +228,49 @@ do_remove() {
 do_status() {
   command -v iptables >/dev/null 2>&1 || die "iptables not found"
   ok=1
-  if iptables -w -C DOCKER-USER -j "$FWD_CHAIN" 2>/dev/null; then
-    echo "forward rules: installed (DOCKER-USER -> $FWD_CHAIN)"; iptables -w -n -v -L "$FWD_CHAIN"
+  fwd="NOT installed"; guard="NOT installed"
+  iptables -w -C DOCKER-USER -j "$FWD_CHAIN" 2>/dev/null && fwd="installed"
+  iptables -w -C INPUT -j "$IN_CHAIN" 2>/dev/null && guard="installed"
+  [ "$fwd" = installed ] || ok=0
+
+  # The verdict first, in words, then the details.
+  if [ "$ok" = 1 ]; then
+    echo "EGRESS RULES: ACTIVE (IPv4). Apps and builds cannot reach the cloud metadata address, private networks or the host."
   else
-    echo "forward rules: NOT installed"; ok=0
+    echo "EGRESS RULES: NOT ACTIVE. Apps and builds on this server CAN reach the cloud metadata address, private networks (Tailscale included) and the host."
+    echo "              Turn them on with:  sudo $0 enable   (plan shows what it would do)"
   fi
-  if iptables -w -C INPUT -j "$IN_CHAIN" 2>/dev/null; then
-    echo "host guard:    installed (INPUT -> $IN_CHAIN)"; iptables -w -n -v -L "$IN_CHAIN"
+  echo
+  echo "forward rules:  $fwd (DOCKER-USER -> $FWD_CHAIN)"
+  echo "host guard:     $guard (INPUT -> $IN_CHAIN)"
+
+  # After a reboot? Only the systemd unit brings the rules back.
+  if command -v "${RUNWAY_EGRESS_SYSTEMCTL:-systemctl}" >/dev/null 2>&1; then
+    if systemctl_cmd is-enabled "$UNIT_NAME" >/dev/null 2>&1; then
+      echo "after a reboot: YES (systemd unit $UNIT_NAME is enabled)"
+    else
+      echo "after a reboot: NO. The rules live in the kernel only until the next reboot or Docker restart; '$0 enable' installs the unit."
+    fi
   else
-    echo "host guard:    NOT installed"
+    echo "after a reboot: NO (no systemd here): run '$0 apply' at every boot yourself."
+  fi
+
+  # What these rules never cover.
+  echo "IPv6:           NOT FILTERED. These rules are IPv4 only (iptables); nothing blocks IPv6 destinations from app containers."
+  if command -v docker >/dev/null 2>&1; then
+    v6="$(docker info --format '{{.IPv6}}' 2>/dev/null || true)"
+    case "$v6" in
+      true) echo "                Docker has IPv6 ENABLED on this host: apps can reach IPv6 addresses unfiltered. Disable it, or add ip6tables rules yourself." ;;
+      false) echo "                Docker has IPv6 disabled on this host, so containers have no IPv6 route: nothing to filter today." ;;
+      *) echo "                Could not ask Docker whether IPv6 is enabled; check 'docker network inspect bridge | grep -i ipv6'." ;;
+    esac
+  fi
+
+  if [ "$fwd" = installed ]; then
+    echo; echo "--- $FWD_CHAIN"; iptables -w -n -v -L "$FWD_CHAIN"
+  fi
+  if [ "$guard" = installed ]; then
+    echo; echo "--- $IN_CHAIN"; iptables -w -n -v -L "$IN_CHAIN"
   fi
   [ "$ok" = 1 ]
 }
