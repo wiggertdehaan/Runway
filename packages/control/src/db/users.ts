@@ -203,7 +203,12 @@ export async function setPassword(userId: string, password: string): Promise<voi
     userId
   );
   // A new password is a fresh start for the sign-in limit (auth/login-limit.ts).
-  db.prepare(`DELETE FROM login_attempts WHERE username = (SELECT lower(username) FROM users WHERE id = ?)`).run(userId);
+  // both counters: the sign-in form and the Account page's "current password" check (auth/login-limit.ts)
+  db.prepare(
+    `DELETE FROM login_attempts
+      WHERE username = (SELECT lower(username) FROM users WHERE id = ?)
+         OR username = (SELECT char(1) || 'pw' || char(1) || lower(username) FROM users WHERE id = ?)`
+  ).run(userId, userId);
 }
 
 export async function authenticate(

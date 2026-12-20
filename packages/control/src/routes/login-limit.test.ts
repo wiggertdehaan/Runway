@@ -94,6 +94,27 @@ describe("changing the password asks for the current one, and that is limited to
     expect(loc(await login("other", "another-good-password", "203.0.113.90"))).toBe("/");
   });
 
+  it("typing 'pw:<name>' at the sign-in form cannot lock somebody's password change (M20)", async () => {
+    const tok = await session("other");
+    for (let i = 0; i < 15; i++) await login("pw:other", `guess-${i}`, `198.51.100.${i + 20}`);
+    // the typed name is locked at the form...
+    expect(loc(await login("pw:other", "x", "203.0.113.200"))).toBe("/login?locked=1");
+    // ...and the change of the real account's password still works with the right current password
+    expect(loc(await change(tok, "another-good-password", "fresh-password-456"))).toBe("/account?pw_saved=1");
+  });
+
+  it("an administrator's password reset clears both counters", async () => {
+    const { beginLoginAttempt: begin, loginLockRemainingSeconds: remaining } = await import("../auth/login-limit.js");
+    const id = (db.prepare("SELECT id FROM users WHERE username='victim'").get() as { id: string }).id;
+    for (let i = 0; i < 12; i++) begin("victim", true, Date.now(), "pw");
+    for (let i = 0; i < 12; i++) begin("victim", true);
+    expect(remaining("victim", Date.now(), "pw")).toBeGreaterThan(0);
+    expect(remaining("victim")).toBeGreaterThan(0);
+    await setPassword(id, "brand-new-password-2");
+    expect(remaining("victim", Date.now(), "pw")).toBe(0);
+    expect(remaining("victim")).toBe(0);
+  });
+
   it("a correct current password changes it as before", async () => {
     const tok = await session("victim");
     const id = (db.prepare("SELECT id FROM users WHERE username='victim'").get() as { id: string }).id;
