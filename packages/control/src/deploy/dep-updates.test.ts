@@ -235,26 +235,28 @@ describe("rewritePackageJson", () => {
   it("raises the range of a direct dependency", () => {
     const r = rewritePackageJson(pkg, [{ name: "nodemailer", to: "10.0.6" }]);
     expect(r.applied).toEqual(["nodemailer"]);
-    expect(JSON.parse(r.text).dependencies.nodemailer).toBe("^10.0.6");
+    expect(JSON.parse(r.text).dependencies.nodemailer).toBe("10.0.6");
     expect(JSON.parse(r.text).overrides).toBeUndefined();
   });
-  it("keeps the owner's pin style for a direct dependency", () => {
+  it("writes the exact version, whatever style the owner used", () => {
     expect(raiseRange("16.2.11", "16.4.1")).toBe("16.4.1");
-    expect(raiseRange("~1.2.3", "1.2.9")).toBe("~1.2.9");
-    expect(raiseRange("^9.0.1", "9.1.0")).toBe("^9.1.0");
-    expect(raiseRange(">=1 <2", "1.5.0")).toBe("^1.5.0");
+    // exact in every style: no range lets a later, unreviewed release in
+    expect(raiseRange("^9.0.1", "9.1.0")).toBe("9.1.0");
+    expect(raiseRange("~9.0.1", "9.0.4")).toBe("9.0.4");
+    expect(raiseRange(">=1 <2", "1.5.0")).toBe("1.5.0");
+    expect(raiseRange("1.2.3", "1.2.9")).toBe("1.2.9");
     const exact = JSON.stringify({ dependencies: { next: "16.2.11" } });
     expect(JSON.parse(rewritePackageJson(exact, [{ name: "next", to: "16.4.1" }]).text).dependencies.next).toBe("16.4.1");
   });
   it("forces a transitive dependency through overrides", () => {
     const r = rewritePackageJson(pkg, [{ name: "proxy-addr", to: "2.0.8" }]);
-    expect(JSON.parse(r.text).overrides).toEqual({ "proxy-addr": "^2.0.8" });
+    expect(JSON.parse(r.text).overrides).toEqual({ "proxy-addr": "2.0.8" });
     expect(JSON.parse(r.text).dependencies.express).toBe("^4.21.0");
   });
   it("keeps the file's indentation and trailing newline", () => {
     const tabbed = '{\n\t"name": "a",\n\t"dependencies": {\n\t\t"qs": "^6.0.0"\n\t}\n}\n';
     const r = rewritePackageJson(tabbed, [{ name: "qs", to: "6.16.1" }]);
-    expect(r.text).toBe('{\n\t"name": "a",\n\t"dependencies": {\n\t\t"qs": "^6.16.1"\n\t}\n}\n');
+    expect(r.text).toBe('{\n\t"name": "a",\n\t"dependencies": {\n\t\t"qs": "6.16.1"\n\t}\n}\n');
   });
   it("skips dependencies that do not come from the registry by version", () => {
     const r = rewritePackageJson(pkg, [{ name: "mine", to: "2.0.0" }]);

@@ -261,7 +261,10 @@ without knowing why.
   and later stages must build from the patched tar (`liveTar`), or they
   silently redeploy the unpatched source. Not handled yet: yarn / pnpm /
   bun lockfiles, pyproject, Pipfile, hash-pinned requirements, manifests
-  below the top level for Node.
+  below the top level for Node. Node updates are written as the EXACT version
+  (never `^`/`~`, also for overrides): a range would let the next install float to
+  a release nobody looked at. Python still gets a `>=` floor (pip has no lockfile
+  here); a minimum release age is not checked.
 - Quarantine (`deploy/quarantine.ts`): `decideQuarantine` is a pure state
   machine (grace -> final rebuild attempt -> quarantined; resolve/lift);
   per-KEV first-seen clocks live in `app_quarantine.kev_first_seen`. The

@@ -178,7 +178,7 @@ describe("applyDepUpdates", () => {
       appId: "a1", dockerfile: "FROM node:22-alpine\n", lockSync: noLockSync,
     });
     expect(r.files).toEqual(["package.json"]);
-    expect(JSON.parse(readMember(r.tar, "./package.json")).overrides).toEqual({ "proxy-addr": "^2.0.8" });
+    expect(JSON.parse(readMember(r.tar, "./package.json")).overrides).toEqual({ "proxy-addr": "2.0.8" });
   });
 
   it("regenerates the lockfile from the edited package.json", async () => {
@@ -194,7 +194,7 @@ describe("applyDepUpdates", () => {
     });
     expect(seen).toHaveLength(1);
     expect(seen[0].nodeImage).toBe("node:22-alpine");
-    expect(JSON.parse(seen[0].packageJson).dependencies.nodemailer).toBe("^10.0.6");
+    expect(JSON.parse(seen[0].packageJson).dependencies.nodemailer).toBe("10.0.6");
     expect(seen[0].packageLock).toContain('"old":true');
     expect(seen[0].npmrc).toBe("fund=false\n");
     expect(r.files.sort()).toEqual(["package-lock.json", "package.json"]);
