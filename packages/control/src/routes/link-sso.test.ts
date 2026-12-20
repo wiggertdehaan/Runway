@@ -9,10 +9,25 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { flowCookie } from "./oauth-test-util.js";
 import { app } from "../app.js";
 import { db, migrate } from "../db/index.js";
+import { createHmac } from "node:crypto";
 import { createSession } from "../db/sessions.js";
-import { createUser, createOAuthUser, getUser, getUserByEmail, setUserEmail, setPassword } from "../db/users.js";
+import { clearTotp, commitTotp, setTotpPending, createUser, createOAuthUser, getUser, getUserByEmail, setUserEmail, setPassword } from "../db/users.js";
 import { setSetting } from "../db/settings.js";
 import { decideLink, canUnlink } from "../auth/oauth-link.js";
+
+const SECRET = "JBSWY3DPEHPK3PXP";
+function codeFor(secret: string, now = Date.now()): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const ch of secret) bits += alphabet.indexOf(ch).toString(2).padStart(5, "0");
+  const bytes = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(now / 1000 / 30)));
+  const h = createHmac("sha1", bytes).update(counter).digest();
+  const o = h[h.length - 1]! & 15;
+  const n = ((h[o]! & 0x7f) << 24) | (h[o + 1]! << 16) | (h[o + 2]! << 8) | h[o + 3]!;
+  return String(n % 1_000_000).padStart(6, "0");
+}
 
 const CSRF = "test-csrf-token";
 const BASE = { origin: "http://localhost:3000" };
@@ -261,8 +276,30 @@ describe("the account page", () => {
 });
 
 describe("an admin sets the address", () => {
+  beforeEach(() => {
+    db.exec("DELETE FROM used_totp_counters");
+    setTotpPending(adminId, SECRET);
+    commitTotp(adminId);
+  });
+  afterEach(() => clearTotp(adminId));
+
+  it("without their own 2FA a hijacked admin session cannot hand out a sign-in address", async () => {
+    clearTotp(adminId);
+    const other = await createUser("other-admin", "pw-other-123456", "admin");
+    const r = await post(`/users/${other.id}/email`, adminTok, { email: "attacker@corp.example" });
+    expect(loc(r)).toBe("/users?error=email_needs_2fa");
+    expect(getUser(other.id)!.email).toBeNull();
+  });
+
+  it("a wrong or missing code changes nothing", async () => {
+    const other = await createUser("other-admin", "pw-other-123456", "admin");
+    expect(loc(await post(`/users/${other.id}/email`, adminTok, { email: "attacker@corp.example" }))).toBe("/users?error=1");
+    expect(loc(await post(`/users/${other.id}/email`, adminTok, { email: "attacker@corp.example", code: "000000" }))).toBe("/users?error=1");
+    expect(getUser(other.id)!.email).toBeNull();
+  });
+
   it("on /users, with an audit line", async () => {
-    const r = await post(`/users/${sam.id}/email`, adminTok, { email: "Sam@Corp.Example" });
+    const r = await post(`/users/${sam.id}/email`, adminTok, { email: "Sam@Corp.Example", code: codeFor(SECRET) });
     expect(loc(r)).toBe("/users");
     expect(getUser(sam.id)!.email).toBe("sam@corp.example");
     expect(audit("user_email_set")[0]).toMatchObject({ username: "root", detail: "email=sam@corp.example" });

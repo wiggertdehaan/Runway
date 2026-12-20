@@ -2919,6 +2919,18 @@ webRoutes.post("/users/:id/email", async (c) => {
     if (!entry || entry.kind !== "email") return c.redirect("/users?error=email_invalid");
     const owner = getUserByEmail(entry.value);
     if (owner && owner.id !== target.id) return c.redirect("/users?error=email_taken");
+    // Whoever controls this address can sign in as the person through Google
+    // or Microsoft, admin accounts included. Setting it therefore needs the
+    // acting admin's own second factor: a hijacked admin session without it
+    // cannot hand itself (or an attacker) another account.
+    if (!isTotpEnabled(current)) return c.redirect("/users?error=email_needs_2fa");
+    const checked = await verifySecondFactor(current, ((await c.req.parseBody())["code"] as string | undefined) ?? "", {
+      allowBackup: false,
+      ip: getClientIp(c),
+      via: "admin sign-in address change",
+    });
+    if (checked === "locked") return c.redirect("/users?error=2fa_locked");
+    if (checked !== "ok") return c.redirect("/users?error=1");
     email = entry.value;
   }
   setUserEmail(target.id, email);

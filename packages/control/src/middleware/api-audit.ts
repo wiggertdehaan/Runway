@@ -87,10 +87,10 @@ export async function apiAudit(c: Context<ApiEnv>, next: Next) {
   let fields = "";
   if (mutating) {
     const type = c.req.header("content-type") ?? "";
-    // Only a body that announces its size is looked at: one without a
-    // Content-Length is not parsed here (the body limit still caps it).
-    const lengthHeader = c.req.header("content-length");
-    const length = lengthHeader === undefined ? Infinity : Number(lengthHeader);
+    // A body that announces a size above the cap is not parsed here. One
+    // without a Content-Length is bounded by the global body limit
+    // (middleware/body-limit.ts), which cuts the stream off at 1 MB.
+    const length = Number(c.req.header("content-length") ?? "0");
     if (type.includes("application/json") && length <= MAX_INSPECT_BYTES) {
       fields = describeBody(await c.req.json().catch(() => null));
     }
