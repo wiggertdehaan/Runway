@@ -238,7 +238,7 @@ describe("REST: /app/access and /cloudflare", () => {
     turnOn();
     expect(await (await api("GET", "/app/access", "key")).json()).toMatchObject({ access: true, cloudflare_enabled: true });
     expect((await api("PUT", "/app/access", "key", { enabled: false })).status).toBe(403);
-    expect((await api("PUT", "/app/access", "key", { allowed_email_domains: ["example.com"] })).status).toBe(200);
+    expect((await api("PUT", "/app/access", "key", { allowed_email_domains: ["example.org"] })).status).toBe(200);
     expect((await api("PUT", "/app/access", "key", { allowed_email_domains: ["bad"] })).status).toBe(400);
     expect(await (await api("PUT", "/app/access", "admin", { enabled: false })).json()).toMatchObject({ access: false });
   });
@@ -257,5 +257,47 @@ describe("REST: /app/access and /cloudflare", () => {
   it("with Cloudflare off the domain routes answer 409", async () => {
     expect((await api("PUT", "/cloudflare/domains/x.app", "admin", { roles: ["own"] })).status).toBe(409);
     expect((await api("POST", "/cloudflare/sync", "admin", {})).status).toBe(409);
+  });
+});
+
+describe("who may widen the e-mail domains of an app", () => {
+  const keyPut = (body: unknown) =>
+    app.request("/api/v1/app/access", { method: "PUT", headers: { authorization: `Bearer ${appKey}`, "content-type": "application/json", "x-runway-app": appId }, body: JSON.stringify(body) });
+
+  it("the app's own key cannot add gmail.com or any domain outside the instance list, but may narrow", async () => {
+    turnOn();
+    const gmail = await keyPut({ enabled: true, allowed_email_domains: ["gmail.com"] });
+    expect(gmail.status).toBe(403);
+    expect(((await gmail.json()) as { code: string }).code).toBe("public_mail");
+    const outside = await keyPut({ enabled: true, allowed_email_domains: ["partner.example.net"] });
+    expect(outside.status).toBe(403);
+    expect(((await outside.json()) as { code: string }).code).toBe("not_allowed");
+    expect(getApp(appId)?.cf_access_domains).toBeNull(); // nothing was stored
+    const narrow = await keyPut({ enabled: true, allowed_email_domains: ["example.org"] });
+    expect(narrow.status).toBe(200);
+    expect(getApp(appId)?.cf_access_domains).toBe("example.org");
+  });
+
+  it("an administrator's token can go beyond the list, but not to a public mail domain", async () => {
+    turnOn();
+    expect((await api("PUT", "/app/access", "admin", { enabled: true, allowed_email_domains: ["partner.example.net"] })).status).toBe(200);
+    expect(getApp(appId)?.cf_access_domains).toBe("partner.example.net");
+    expect((await api("PUT", "/app/access", "admin", { enabled: true, allowed_email_domains: ["gmail.com"] })).status).toBe(403);
+    expect(getApp(appId)?.cf_access_domains).toBe("partner.example.net");
+    // and the owner can keep what the administrator chose, but not add to it
+    expect((await keyPut({ enabled: true, allowed_email_domains: ["partner.example.net"] })).status).toBe(200);
+    expect((await keyPut({ enabled: true, allowed_email_domains: ["partner.example.net", "other.example.net"] })).status).toBe(403);
+  });
+
+  it("the dashboard form says the same, in words, for the owner and the admin", async () => {
+    turnOn();
+    expect(loc(await post("bob", `/apps/${appId}/cf-access`, { enabled: "1", domains: "gmail.com" }))).toContain("error=cf_domains_public_mail");
+    expect(loc(await post("bob", `/apps/${appId}/cf-access`, { enabled: "1", domains: "partner.example.net" }))).toContain("error=cf_domains_not_allowed");
+    expect(getApp(appId)?.cf_access_domains).toBeNull();
+    expect(loc(await post("bob", `/apps/${appId}/cf-access`, { enabled: "1", domains: "example.org" }))).toContain("saved=1");
+    expect(loc(await post("root", `/apps/${appId}/cf-access`, { enabled: "1", domains: "partner.example.net" }))).toContain("saved=1");
+    expect(loc(await post("root", `/apps/${appId}/cf-access`, { enabled: "1", domains: "outlook.com" }))).toContain("cf_domains_public_mail");
+    const page = await (await app.request(`/apps/${appId}?error=cf_domains_public_mail`, { headers: { cookie: `runway_session=${sessions.root}` } })).text();
+    expect(page).toContain("public mail domain");
   });
 });

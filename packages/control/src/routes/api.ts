@@ -1,4 +1,5 @@
 import { resolveHardening } from "../deploy/hardening.js";
+import { APP_DOMAINS_MESSAGES, checkAppAccessDomains } from "../cloudflare/access-domains.js";
 import { listOldNamesForApp } from "../db/old-names.js";
 import { OLD_NAME_MESSAGES, currentCf, effectiveMode, primaryHost, type OldNameError } from "../util/old-names.js";
 import { deleteOldName, saveOldName } from "../deploy/old-names-actions.js";
@@ -1052,6 +1053,12 @@ apiRoutes.put("/app/access", async (c) => {
     }
     domains = parseEmailDomains(body.allowed_email_domains.join(","));
     if (domains.length !== body.allowed_email_domains.length) return c.json({ error: "Invalid e-mail domain in allowed_email_domains." }, 400);
+    // Only an administrator (user token) may go beyond the instance list, and nobody may list a public mail domain.
+    const allowed = checkAppAccessDomains(domains, {
+      isAdmin: actor.kind === "user-token" && actor.role === "admin",
+      current: parseEmailDomains(app.cf_access_domains ?? ""),
+    });
+    if (!allowed.ok) return c.json({ error: APP_DOMAINS_MESSAGES[allowed.error], code: allowed.error, domain: allowed.domain }, 403);
   }
   const updated = updateApp(app.id, { cf_access: enabled ? 1 : 0, cf_access_domains: domains.join(",") || null });
   if (!updated) return c.json({ error: "App not found" }, 404);

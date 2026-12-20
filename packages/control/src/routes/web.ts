@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { checkAppAccessDomains } from "../cloudflare/access-domains.js";
 import { dashboardAuditEntry } from "../util/dashboard-audit.js";
 import { USERNAME_HINT, isValidUsername } from "../util/username.js";
 import { SERVICE_TOKEN_NAME } from "../cloudflare/api.js";
@@ -2640,6 +2641,9 @@ webRoutes.post("/apps/:id/cf-access", async (c) => {
   const typed = String(body["domains"] ?? "").split(/[\s,;]+/).filter(Boolean);
   const domains = parseEmailDomains(typed.join(","));
   if (domains.length !== typed.length) return c.redirect(`/apps/${encodeURIComponent(app.id)}?error=cf_domains#cloudflare`);
+  // The app's own list may only narrow the instance list; widening it, and any public mail domain, is refused.
+  const allowed = checkAppAccessDomains(domains, { isAdmin: isAdmin(user), current: parseEmailDomains(app.cf_access_domains ?? "") });
+  if (!allowed.ok) return c.redirect(`/apps/${encodeURIComponent(app.id)}?error=cf_domains_${allowed.error}#cloudflare`);
   updateApp(app.id, { cf_access: wantOn ? 1 : 0, cf_access_domains: domains.join(",") || null });
   logAudit(user.id, user.username, "app_cf_access_changed", {
     detail: `app=${app.id} access=${wantOn ? "on" : "off (public)"} domains=${domains.join(",") || "inherited"}`,
