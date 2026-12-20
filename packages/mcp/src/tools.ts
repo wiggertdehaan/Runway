@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { AppConfig, RunwayClient, Runtime } from "./client.js";
 import { tarProjectDetailed } from "./tar.js";
 import { cleanDeep, cleanInline, fenceLeaves, fenceUntrusted } from "./untrusted.js";
-import { extractPulled, renderPullReport } from "./pull.js";
+import { extractPulled, refusePullTarget, renderPullReport } from "./pull.js";
 import { EVENTS_USAGE, renderEventDetail, renderEventsPage } from "./events.js";
 import { maskSecrets, redactSecrets } from "./errors.js";
 import { reportPhase, taskSignal } from "./tasks.js";
@@ -321,6 +321,13 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
     },
     async (client, { target_dir, deploy, force }) => {
       const dest = target_dir ?? process.cwd();
+      const refused = refusePullTarget(dest);
+      if (refused) {
+        return {
+          content: [{ type: "text", text: `Refusing to unpack into ${cleanInline(dest, 200)}: ${refused}. Pick the folder of the project itself (an empty one, or a new one).` }],
+          isError: true,
+        };
+      }
 
       if (!existsSync(dest)) {
         try {
