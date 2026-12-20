@@ -13,7 +13,9 @@ interface Rule {
   action: string;
 }
 
-// Routes under /apps/:id/ that change something and have no audit line of their own.
+// Routes (under /apps/:id/ and /settings) that change something and have no audit line of their own. A test
+// (routes/dashboard-audit-coverage.test.ts) reads routes/web.ts and fails for a POST route there that is neither in
+// this list, nor audits itself, nor is on its short list of harmless ones: a new route has to make that choice.
 const RULES: Rule[] = [
   { re: /^\/apps\/[^/]+\/sso$/, action: "dashboard_sso_changed" },
   { re: /^\/apps\/[^/]+\/sso\/email\/delete$/, action: "dashboard_sso_email_removed" },
@@ -23,7 +25,24 @@ const RULES: Rule[] = [
   { re: /^\/apps\/[^/]+\/env\/[^/]+\/delete$/, action: "dashboard_env_deleted" },
   { re: /^\/apps\/[^/]+\/volumes$/, action: "dashboard_volumes_changed" },
   { re: /^\/apps\/[^/]+\/volumes\/delete$/, action: "dashboard_volumes_deleted" },
+  // what stands in front of an app, which code it runs, and what the instance trusts
+  { re: /^\/apps\/[^/]+\/basic-auth$/, action: "dashboard_basic_auth_changed" },
+  { re: /^\/apps\/[^/]+\/domain$/, action: "dashboard_domain_changed" },
+  { re: /^\/apps\/[^/]+\/rollback\/[^/]+$/, action: "dashboard_rollback" },
+  { re: /^\/apps\/[^/]+\/scan-threshold$/, action: "dashboard_scan_threshold_changed" },
+  { re: /^\/apps\/[^/]+\/scan-floor-exempt$/, action: "dashboard_scan_floor_exempt_changed" },
+  { re: /^\/apps\/[^/]+\/skills$/, action: "dashboard_skills_changed" },
+  { re: /^\/settings$/, action: "dashboard_settings_changed" },
+  { re: /^\/settings\/scan-floor$/, action: "dashboard_scan_floor_changed" },
+  { re: /^\/settings\/upload-limit$/, action: "dashboard_upload_limit_changed" },
+  { re: /^\/settings\/image-retention$/, action: "dashboard_image_retention_changed" },
+  { re: /^\/settings\/prune-build-cache$/, action: "dashboard_build_cache_pruned" },
+  { re: /^\/settings\/oauth\/(google|microsoft)$/, action: "dashboard_oauth_provider_changed" },
+  { re: /^\/settings\/webhook$/, action: "dashboard_webhook_changed" },
 ];
+
+/** The names of the rules, for the coverage test. */
+export const DASHBOARD_AUDIT_RULES: readonly RegExp[] = RULES.map((r) => r.re);
 
 export function dashboardAuditEntry(
   method: string,
@@ -35,13 +54,14 @@ export function dashboardAuditEntry(
   const rule = RULES.find((r) => r.re.test(path));
   if (!rule) return null;
   const parts = path.split("/");
-  const appId = parts[2] ?? "";
+  const isApp = parts[1] === "apps";
+  const appId = isApp ? (parts[2] ?? "") : "";
   const fields = Object.keys(body ?? {})
     .filter((k) => k !== "_csrf")
     .map((k) => k.replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 40))
     .filter(Boolean)
     .sort();
-  const bits = [`app=${appId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}`, `fields=${fields.join(",") || "-"}`];
+  const bits = [...(isApp ? [`app=${appId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40)}`] : []), `fields=${fields.join(",") || "-"}`];
   // The name of an environment variable is not a secret (the API log records it too); its value never is logged.
   let key: string | undefined;
   if (rule.action === "dashboard_env_deleted") {

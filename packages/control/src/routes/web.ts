@@ -894,7 +894,7 @@ webRoutes.use("/apps/*", requireSession);
 webRoutes.use("/apps/:id", requireAppAccess);
 webRoutes.use("/apps/:id/*", requireAppAccess);
 // Form changes that have no audit line of their own are logged here (field names, never values).
-webRoutes.use("/apps/:id/*", async (c, next) => {
+async function auditDashboardChange(c: Context<WebEnv>, next: Next) {
   const parsed =
     c.req.method === "POST" && (c.req.header("content-type") ?? "").includes("application/x-www-form-urlencoded")
       ? ((await c.req.parseBody().catch(() => null)) as Record<string, unknown> | null)
@@ -903,7 +903,8 @@ webRoutes.use("/apps/:id/*", async (c, next) => {
   const user = c.get("user");
   const entry = user ? dashboardAuditEntry(c.req.method, c.req.path, parsed, c.res.status) : null;
   if (entry && user) logAudit(user.id, user.username, entry.action, { detail: entry.detail });
-});
+}
+webRoutes.use("/apps/:id/*", auditDashboardChange);
 // An app in the trash can only be restored or removed for good: every other
 // /apps/:id page or action goes back to the list.
 webRoutes.use("/apps/:id", trashGuard);
@@ -916,6 +917,9 @@ webRoutes.use("/settings", requireSession);
 webRoutes.use("/settings/*", requireSession);
 webRoutes.use("/settings", requireAdmin);
 webRoutes.use("/settings/*", requireAdmin);
+// After the admin check: a refused request writes no "changed" line.
+webRoutes.use("/settings", auditDashboardChange);
+webRoutes.use("/settings/*", auditDashboardChange);
 webRoutes.use("/domains", requireSession);
 webRoutes.use("/domains/*", requireSession);
 webRoutes.use("/domains", requireAdmin);
@@ -2488,6 +2492,9 @@ webRoutes.get("/apps/:id/source", async (c) => {
     return c.redirect(`/apps/${encodeURIComponent(app.id)}?error=no_source#deploys`);
   }
   const base = slugify(app.name ?? app.id) || app.id;
+  // Reading the source is as sensitive as it is through the API (AUDITED_READS there): who took it, and when.
+  const user = c.get("user");
+  logAudit(user.id, user.username, "source_downloaded", { detail: `app=${app.id} ${suffix}` });
   c.header("Content-Type", "application/x-tar");
   c.header("Content-Length", String(ref.bytes));
   c.header("Content-Disposition", `attachment; filename="${base}-${suffix}.tar"`);
