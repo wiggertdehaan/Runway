@@ -213,6 +213,22 @@ gap. The API token needs the right to edit Access service tokens. Clients that c
 headers (some hosted connectors) stop working while the option is on, which is why it is off by
 default.
 
+## Moving to a new base domain
+
+Changing the base domain in Settings only affects apps made afterwards. To move the rest, with Cloudflare on, use
+**Domains, Move apps to the base domain**: it lists every app whose generated name is not on the base domain
+(old name, new name, and why an app is skipped), and one confirmation renames them. Each old name stays as a
+301 redirect to the new one, and every app gets its own audit line. Apps with a custom domain are not touched. An
+app whose current name sits under the dashboard host is skipped until `DASHBOARD_DOMAIN` has moved: the dashboard's
+own host cannot also be an old name.
+
+The dashboard's former host can redirect too: **Domains, Old dashboard names** (a 301 to the current dashboard
+host, path kept, never anything else; point its DNS at this server). A name under a former dashboard host is
+accepted as an old name of an app as soon as that host is no longer `DASHBOARD_DOMAIN`.
+
+For a base domain inside a zone Cloudflare manages (with a tunnel), Runway creates the DNS records itself, so
+Settings and the Health page show the Cloudflare status instead of asking for a wildcard A record.
+
 ## Old names of an app
 
 An app that moved to another name (a new domain, a move to Cloudflare) can keep its

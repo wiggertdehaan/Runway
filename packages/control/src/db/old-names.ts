@@ -49,3 +49,21 @@ export function setOldNameMode(host: string, appId: string, mode: OldNameMode): 
 export function removeOldName(host: string, appId: string): boolean {
   return db.prepare(`DELETE FROM app_old_names WHERE host = ? AND app_id = ?`).run(host.toLowerCase(), appId).changes > 0;
 }
+
+/**
+ * Old names of the DASHBOARD itself (instance level, not per app): after the dashboard moved to a new host the
+ * old one only ever answers with a redirect to the new one. There is no "serve" mode for these.
+ */
+export const MAX_OLD_DASHBOARD_NAMES = 10;
+
+export function listOldDashboardNames(): Array<{ host: string; created_at: string }> {
+  return db.prepare(`SELECT host, created_at FROM old_dashboard_names ORDER BY host`).all() as unknown as Array<{ host: string; created_at: string }>;
+}
+
+export function addOldDashboardName(host: string): void {
+  db.prepare(`INSERT INTO old_dashboard_names (host) VALUES (?)`).run(host.toLowerCase());
+}
+
+export function removeOldDashboardName(host: string): boolean {
+  return db.prepare(`DELETE FROM old_dashboard_names WHERE host = ?`).run(host.toLowerCase()).changes > 0;
+}

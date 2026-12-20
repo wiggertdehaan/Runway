@@ -1,7 +1,8 @@
 /** The /domains page (Cloudflare). Pure string builder; stored and remote values are escaped. */
 import type { CfZone } from "../cloudflare/api.js";
 import type { DnsAction } from "../cloudflare/dns.js";
-import type { CfDomain, DomainRole } from "../cloudflare/domains.js";
+import { baseDomainZone, type CfDomain, type DomainRole } from "../cloudflare/domains.js";
+import type { MovePlan } from "../deploy/base-migration.js";
 
 function esc(value: string): string {
   return value
@@ -34,12 +35,7 @@ export const DOMAIN_ERRORS: Record<string, string> = {
 };
 
 
-/** The managed zone that holds the base domain with the "App base" role, or null. Pure. */
-export function baseDomainZone(baseDomain: string, domains: CfDomain[]): CfDomain | null {
-  const b = baseDomain.trim().toLowerCase();
-  if (!b) return null;
-  return domains.find((d) => d.roles.includes("apps") && (b === d.name || b.endsWith(`.${d.name}`))) ?? null;
-}
+export { baseDomainZone };
 
 const ACTION_LABEL: Record<DnsAction["kind"], string> = {
   create: "create",
@@ -98,7 +94,13 @@ export function renderDomainsPage(input: {
   /** The instance's base domain (Settings), "" when none. */
   baseDomain?: string;
   originLocked?: boolean;
-  flash?: { saved?: boolean; error?: string | null; sync?: string | null; apiError?: string | null };
+  flash?: { saved?: boolean; moved?: { moved: number; skipped: number } | null; error?: string | null; sync?: string | null; apiError?: string | null };
+  /** What "Move apps to the base domain" would do (apps whose generated name is not on the base domain). */
+  move?: MovePlan;
+  moveProblemText?: Record<string, string>;
+  /** The dashboard's current host and its old names (instance level, redirect only). */
+  dashboardHost?: string;
+  oldDashboardNames?: string[];
   /** Old names of all apps (rendered as a card, with the 80/443 note). */
   oldNames?: string;
   /** "Ports closed" is ticked but the gateway still publishes 80/443 (or that cannot be checked). */
@@ -204,6 +206,7 @@ export function renderDomainsPage(input: {
     ${f.error ? `<div class="error">${esc(f.error)}</div>` : ""}
     ${f.apiError ? `<div class="error">${esc(f.apiError)}</div>` : ""}
     ${f.sync ? `<div class="card">${esc(f.sync)}</div>` : ""}
+    ${f.moved ? `<div class="card" style="border-color:var(--ok);color:var(--ok)">${f.moved.moved} app${f.moved.moved === 1 ? "" : "s"} moved to the base domain${f.moved.skipped ? `, ${f.moved.skipped} left as they were (see the list)` : ""}.</div>` : ""}
 
     ${input.portsWarning && !input.originLocked ? `<div class="error" id="ports-warning">${esc(input.portsWarning)}</div>` : ""}
     ${baseWarning}
@@ -250,7 +253,11 @@ export function renderDomainsPage(input: {
       }
     </div>
 
+    ${renderMoveCard(input.move, input.moveProblemText ?? {})}
+
     ${input.oldNames ?? ""}
+
+    ${renderOldDashboardCard(input.dashboardHost ?? "", input.oldDashboardNames ?? [])}
 
     <div class="card" id="dns">
       <h2>DNS records</h2>
@@ -262,6 +269,46 @@ export function renderDomainsPage(input: {
             ? '<p class="hint" style="margin:0">Nothing to do: no hostname falls inside a managed domain with a matching role.</p>'
             : `<table class="apps-tbl cf-tbl"><thead><tr><th>Host</th><th>Type</th><th>Target</th><th>Action</th></tr></thead><tbody>${plan}</tbody></table>
                <form method="POST" action="/domains/sync" class="inline-form"><button type="submit">${pending > 0 ? `Sync now (${pending})` : "Sync again"}</button></form>`
+      }
+    </div>`;
+}
+
+function renderMoveCard(move: MovePlan | undefined, problemText: Record<string, string>): string {
+  if (!move || !move.base || move.items.length === 0) return "";
+  const rows = move.items
+    .map(
+      (i) => `<tr${i.problem ? ' class="dns-conflict"' : ""}><td>${esc(i.appName)}</td><td class="cf-target">${esc(i.from)}</td><td class="cf-target">${i.to ? esc(i.to) : "&ndash;"}</td><td>${
+        i.problem ? `<span class="badge badge-warn">skipped</span> <span class="hint" style="margin:0">${esc(problemText[i.problem] ?? i.problem)}</span>` : '<span class="badge badge-info">move</span>'
+      }</td></tr>`
+    )
+    .join("");
+  const n = move.movable;
+  return `<div class="card" id="move">
+      <h2>Move apps to <code>${esc(move.base)}</code></h2>
+      <p class="hint">Changing the base domain only affects apps made afterwards. These apps still have a generated name on another domain. Moving renames them to <code>&lt;name&gt;.${esc(move.base)}</code> and keeps the old name as a 301 redirect to the new one. Apps with a custom domain are not listed.</p>
+      <table class="apps-tbl cf-tbl"><thead><tr><th>App</th><th>Now</th><th>New</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>
+      ${
+        n > 0
+          ? `<form method="POST" action="/domains/move-apps" class="inline-form" data-confirm="${esc(`Move ${n} app${n === 1 ? "" : "s"} to ${move.base}? Each gets a new address and its old address becomes a 301 redirect. Links that people saved keep working, but anything that has the old address hard-coded (an OAuth redirect URI, a webhook, a single sign-on login) must be updated.`)}"><button type="submit">Move ${n} app${n === 1 ? "" : "s"}</button></form>`
+          : '<p class="hint" style="margin:0">Nothing can be moved until the problems above are solved.</p>'
+      }
+    </div>`;
+}
+
+function renderOldDashboardCard(dashboardHost: string, names: string[]): string {
+  const list = names
+    .map(
+      (h) => `<tr><td class="cf-target">${esc(h)}</td><td>301 &rarr; <code>${esc(dashboardHost)}</code></td><td><form method="POST" action="/domains/old-dashboard-names/delete" class="inline-form" data-confirm="${esc(`Stop redirecting ${h}?`)}"><input type="hidden" name="host" value="${esc(h)}" /><button type="submit" class="danger btn-sm">Remove</button></form></td></tr>`
+    )
+    .join("");
+  return `<div class="card" id="old-dashboard">
+      <h2>Old dashboard names</h2>
+      <p class="hint">After the dashboard moved to <code>${esc(dashboardHost || "a new host")}</code>, its former host can redirect there (a 301, path kept). It never serves anything else. Point the old name's DNS at this server; Runway gets the certificate itself.</p>
+      ${names.length ? `<table class="apps-tbl cf-tbl"><thead><tr><th>Old name</th><th>Does</th><th></th></tr></thead><tbody>${list}</tbody></table>` : ""}
+      ${
+        dashboardHost
+          ? `<form method="POST" action="/domains/old-dashboard-names" class="add-row"><input type="text" name="host" placeholder="apps.example.org" aria-label="Old dashboard name" required /><button type="submit" class="btn-sm">Add old name</button></form>`
+          : '<p class="hint" style="margin:0">This instance has no dashboard domain, so there is nothing to redirect to.</p>'
       }
     </div>`;
 }

@@ -11,6 +11,8 @@ import { getSetting } from "../db/settings.js";
 import { docker } from "../deploy/docker.js";
 import { getScannerHealth } from "../deploy/scan.js";
 import { checkWildcardDns } from "../util/dns-check.js";
+import { isCfEnabled } from "../cloudflare/config.js";
+import { baseDomainZone, listCfDomains } from "../cloudflare/domains.js";
 import type { HealthSummary } from "./build.js";
 
 export interface HealthCheck {
@@ -39,7 +41,10 @@ export async function runHealthChecks(): Promise<HealthCheck[]> {
     checks.push({ name: "BuildKit", ok: false, detail: "Container not found" });
   }
 
-  if (baseDomain) {
+  const cfZone = baseDomain && isCfEnabled() && getSetting("cf_tunnel_id") ? baseDomainZone(baseDomain, listCfDomains()) : null;
+  if (baseDomain && cfZone) {
+    checks.push({ name: "Wildcard DNS", ok: true, detail: `Managed by Cloudflare: Runway creates the records in ${cfZone.name} through its tunnel` });
+  } else if (baseDomain) {
     try {
       const dns = await checkWildcardDns(baseDomain);
       checks.push({ name: "Wildcard DNS", ok: dns.ok, detail: dns.message });
