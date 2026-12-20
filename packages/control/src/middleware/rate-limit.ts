@@ -5,6 +5,7 @@ import { visitorIp } from "../auth/basic-gate.js";
 import { proxyDepthFromEnv } from "../util/basic-auth.js";
 import { getCfConfig, isCfEnabled } from "../cloudflare/config.js";
 import { logDeniedAudit } from "../db/audit.js";
+import { sourceKey } from "../util/ip-key.js";
 
 const DEFAULT_MAX_ATTEMPTS = 5;
 const DEFAULT_WINDOW_MS = 15 * 60 * 1000;
@@ -130,7 +131,7 @@ export function isRateLimited(
   maxAttempts = DEFAULT_MAX_ATTEMPTS,
   windowMs = DEFAULT_WINDOW_MS
 ): boolean {
-  const entry = getEntry(`login:${ip}`, windowMs);
+  const entry = getEntry(`login:${sourceKey(ip)}`, windowMs);
   if (!entry) return false;
   return entry.count >= maxAttempts;
 }
@@ -141,7 +142,7 @@ export function recordFailedAttempt(
 ): void {
   init();
   const now = Date.now();
-  const key = `login:${ip}`;
+  const key = `login:${sourceKey(ip)}`;
   const entry = getEntry(key, windowMs);
 
   if (!entry) {
@@ -158,14 +159,14 @@ export function recordFailedAttempt(
 
 export function clearAttempts(ip: string): void {
   init();
-  db.prepare(`DELETE FROM rate_limits WHERE key = ?`).run(`login:${ip}`);
+  db.prepare(`DELETE FROM rate_limits WHERE key = ?`).run(`login:${sourceKey(ip)}`);
 }
 
 export function remainingLockoutSeconds(
   ip: string,
   windowMs = DEFAULT_WINDOW_MS
 ): number {
-  const entry = getEntry(`login:${ip}`, windowMs);
+  const entry = getEntry(`login:${sourceKey(ip)}`, windowMs);
   if (!entry) return 0;
   const elapsed = Date.now() - entry.firstAttempt;
   if (elapsed > windowMs) return 0;
@@ -179,7 +180,7 @@ export async function apiRateLimit(c: Context, next: Next) {
 
   init();
   const ip = getClientIp(c);
-  const key = `api:${ip}`;
+  const key = `api:${sourceKey(ip)}`;
   const now = Date.now();
   const entry = getEntry(key, API_WINDOW_MS);
 

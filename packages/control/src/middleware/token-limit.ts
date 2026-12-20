@@ -1,4 +1,5 @@
 import type { Context, Next } from "hono";
+import { sourceKey } from "../util/ip-key.js";
 import { actorKey, type ApiEnv } from "./auth.js";
 import { logDeniedAudit } from "../db/audit.js";
 import { getClientIp } from "./rate-limit.js";
@@ -109,7 +110,7 @@ export function guessBlocked(
   actorType: "api-key" | "mcp" | "user-token"
 ): Response | null {
   const ip = getClientIp(c);
-  const r = guessCounter.blocked(`auth|${ip}`, currentLimits().authFail);
+  const r = guessCounter.blocked(`auth|${sourceKey(ip)}`, currentLimits().authFail);
   if (r.allowed) return null;
   auditDenied(c, actorType, "auth_guess_blocked", "reason=too_many_wrong_keys");
   return tooManyRequests(c, r.retryAfterSec);
@@ -117,7 +118,7 @@ export function guessBlocked(
 
 /** A key that does not exist was presented from this source. */
 export function recordWrongKey(c: Context): void {
-  guessCounter.record(`auth|${getClientIp(c)}`, currentLimits().authFail);
+  guessCounter.record(`auth|${sourceKey(getClientIp(c))}`, currentLimits().authFail);
 }
 
 /** Hourly: drop expired counters so the maps stay small. */
