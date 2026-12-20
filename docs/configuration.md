@@ -18,7 +18,7 @@ environment variables:
 |---|---|---|
 | `DASHBOARD_DOMAIN` | asked | Hostname of the dashboard, for example `runway.example.com`. Its DNS A record must already point at the server. |
 | `ACME_EMAIL` | asked | Email for the Let's Encrypt account and expiry notices. |
-| `RUNWAY_EGRESS` | `0` | Set to `1` to also install the host egress rules for app containers (see [Operations](operations.md#limit-what-apps-can-reach-egress-rules)). |
+| `RUNWAY_EGRESS` | `1` on a new installation, unchanged on an update | Installer only. Installs the host egress rules for app containers and keeps them across reboots (systemd unit); `0` skips it (see [Operations](operations.md#limit-what-apps-can-reach-egress-rules)). |
 | `RUNWAY_REPO` | the GitHub repository | Git repository to clone. |
 | `RUNWAY_VERSION` | `main` | Branch, tag or commit to check out. |
 | `RUNWAY_DIR` | `/opt/runway` | Install directory. |
