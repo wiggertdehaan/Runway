@@ -98,3 +98,31 @@ export async function pinnedFetch(input: string | URL, init: PinnedInit = {}): P
     req.end();
   });
 }
+
+/**
+ * Read a response body as text, but never more than `maxBytes`: it is read as a stream and cancelled at the limit,
+ * so a server that sends no Content-Length (or lies about it) cannot make this buffer an unbounded body.
+ * Returns null when the body is larger than the limit.
+ */
+export async function readBoundedText(res: Response, maxBytes: number): Promise<string | null> {
+  const declared = parseInt(res.headers.get("content-length") ?? "", 10);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}

@@ -1,5 +1,5 @@
 import { assertSafeOutboundUrl, type SsrfCheckResult } from "../util/ssrf-guard.js";
-import { pinnedFetch } from "../util/pinned-fetch.js";
+import { pinnedFetch, readBoundedText } from "../util/pinned-fetch.js";
 import { parseExactTag, type ImageRef, type TagSource } from "./base-images.js";
 
 /**
@@ -46,8 +46,9 @@ async function getJson(
   if (len > MAX_BODY_BYTES) throw new RegistryError("response too large");
   let json: any = null;
   if (res.status === 200) {
-    const text = await res.text();
-    if (text.length > MAX_BODY_BYTES) throw new RegistryError("response too large");
+    // Streamed with a hard limit: no Content-Length, or a false one, must not make this buffer the whole body.
+    const text = await readBoundedText(res, MAX_BODY_BYTES);
+    if (text === null) throw new RegistryError("response too large");
     json = JSON.parse(text);
   }
   return { status: res.status, json, headers: res.headers };
