@@ -27,4 +27,12 @@ describe("/llms.txt caching", () => {
     expect(r.headers.get("vary")).toMatch(/Host/i);
     expect(await r.text()).toContain("attacker.example");
   });
+
+  it("tells an agent what would otherwise trip it up", async () => {
+    process.env.DASHBOARD_DOMAIN = "runway.example.app";
+    const text = await (await app.request("/llms.txt")).text();
+    for (const needle of ["deploy` scope", "runway_set_env", "AGENTS.md", "<untrusted_text>", "Retry-After", "not synced yet", "docker/dockerfile", "413"]) {
+      expect(text).toContain(needle);
+    }
+  });
 });
