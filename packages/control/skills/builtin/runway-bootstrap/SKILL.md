@@ -33,6 +33,13 @@ containers, leaked secrets).
 - **No secrets in image or repo.** All runtime config goes through
   Runway env vars (`/api/v1/app/env`); never bake them into the
   Dockerfile or commit them to source.
+- **Secrets go through `runway_set_env`, not the upload.** A deploy
+  never carries `.env`, `.mcp.json`, key files or folders like `.ssh`,
+  even when nothing ignores them, so the app starts without them until
+  you set them. Reading env values or the source back needs a `deploy`
+  scope token, not `read`.
+- **Only the standard Dockerfile frontend.** A `# syntax=` line may only
+  name `docker/dockerfile`; any other frontend is refused.
 - **`.dockerignore` from the start.** Add `node_modules/`, `.git/`,
   build artifacts, local databases, and `.env*` *before* the first
   tar.
@@ -213,6 +220,13 @@ RUN addgroup --system app && adduser --system --ingroup app app \
  && chown -R app:app /app/data /app/uploads
 USER app
 ```
+
+## Pulling the source later
+
+`runway_pull` writes the files of the last deploy but skips agent and
+editor configuration (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.mcp.json`,
+`.vscode/`). Keep such files in your own checkout, not in what you
+deploy.
 
 ## Next step
 

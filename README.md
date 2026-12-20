@@ -120,6 +120,15 @@ first paragraph of its `README.md` on the first deploy, editable by hand), and a
 **stop, start or restart** an app and **delete** it into a trash that keeps it for 7 days.
 See [Deploying and running apps](docs/deploying-apps.md).
 
+**Optional Cloudflare integration.** With a Cloudflare account Runway can manage a tunnel and
+DNS records for you, put Zero Trust (Access) in front of each app, and optionally require a
+service token for the API and MCP endpoints too. With the tunnel in place ports 80 and 443
+can stay closed. Without Cloudflare nothing changes. See [Operations](docs/operations.md).
+
+**Old names.** An app that moved to a new name can keep the old one as a `301` redirect to the
+new address. When the server is behind a tunnel, a separate minimal redirector container
+answers on 80/443 and never reaches the app.
+
 ## Quickstart
 
 You need a Linux server you can `sudo` on (Ubuntu, Debian, CentOS, RHEL, Fedora, Rocky or
@@ -217,6 +226,12 @@ What Runway does:
   see only their own apps.
 - **Tokens** are stored as hashes, scoped, expiring and revocable, rate limited per token
   and every change they make is in the audit log (field names, never values).
+
+Hardened further in recent releases: `__Host-` cookies and server-side OAuth state, session
+tokens stored as hashes, size and rate limits on every endpoint, a per-account lockout, a strict
+Content-Security-Policy without inline handlers, SSRF checks that pin the resolved address,
+image and tool pins by digest, a build frontend that cannot be swapped, an allowlist for the
+container settings an app may get, and output from apps that reaches agents only as fenced data.
 
 What it does not do, honestly: the control container runs as root and holds the Docker
 socket, so a compromise of control is root on the host. BuildKit is privileged, so treat
