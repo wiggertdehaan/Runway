@@ -1,8 +1,9 @@
 import Docker from "dockerode";
+import { assertNoCustomSyntax } from "./preflight.js";
 import { makeWorkDir } from "../util/workdir.js";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { rm, writeFile, unlink } from "node:fs/promises";
+import { readFile, rm, writeFile, unlink } from "node:fs/promises";
 import { basename } from "node:path";
 import { createReadStream } from "node:fs";
 import { join } from "node:path";
@@ -130,6 +131,9 @@ export async function buildImageFromTar(
         opts.dockerfileOverride
       );
     }
+
+    // The Dockerfile BuildKit will read (after any override): no builder of its own choosing.
+    assertNoCustomSyntax(await readFile(join(exchangeCtx, opts.dockerfile ?? "Dockerfile"), "utf8").catch(() => ""));
 
     const log = await runBuildctlViaExec(opts.imageTag, exchangeCtx, exchangeOut, opts.cacheNamespace, opts.dockerfile, opts.noCache, opts.buildArgs);
 

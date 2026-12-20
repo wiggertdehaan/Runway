@@ -25,11 +25,44 @@ const BLOCKED_PATTERNS: { needle: Buffer; label: string }[] = [
 
 export class PreflightRejectedError extends Error {
   pattern: string;
-  constructor(pattern: string) {
-    super(
-      `Build context references ${pattern}. Cloud metadata endpoints are blocked at upload time.`
-    );
+  /** What to do about it, for the API answer. */
+  hint: string;
+  constructor(pattern: string, message?: string, hint?: string) {
+    super(message ?? `Build context references ${pattern}. Cloud metadata endpoints are blocked at upload time.`);
     this.pattern = pattern;
+    this.hint = hint ?? "Remove references to cloud metadata endpoints from your build context.";
+  }
+}
+
+/**
+ * The only syntax frontends a Dockerfile may name. `# syntax=<image>` makes BuildKit run THAT image as the
+ * builder: it produces the build graph itself, so it can ask for cache mounts under any id (the per-app
+ * namespace BUILDKIT_CACHE_MOUNT_NS is a request to the standard frontend, not a wall) and it runs inside
+ * the privileged BuildKit daemon. Docker's own frontend honours the namespace; anything else is refused.
+ */
+const OFFICIAL_FRONTEND = /^(docker\.io\/)?docker\/dockerfile(:[A-Za-z0-9._-]+)?(@sha256:[a-f0-9]{64})?$/;
+
+/** The disallowed `# syntax=` reference in the leading comment lines of a Dockerfile, or null. Pure. */
+export function customSyntaxFrontend(dockerfile: string): string | null {
+  for (const raw of dockerfile.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line === "") continue;
+    if (!line.startsWith("#")) break; // parser directives only count before the first instruction
+    const m = /^#\s*syntax\s*=\s*(\S+)/i.exec(line);
+    if (m) return OFFICIAL_FRONTEND.test(m[1]!) ? null : m[1]!;
+  }
+  return null;
+}
+
+export function assertNoCustomSyntax(dockerfile: string): void {
+  const ref = customSyntaxFrontend(dockerfile);
+  if (ref) {
+    const shown = ref.replace(/[^\x21-\x7e]/g, "?").slice(0, 80);
+    throw new PreflightRejectedError(
+      "custom syntax frontend",
+      `The Dockerfile asks for its own build frontend ("# syntax=${shown}"). Runway only builds with Docker's standard Dockerfile frontend.`,
+      "Remove the '# syntax=' line from the Dockerfile (or use docker/dockerfile:<version>)."
+    );
   }
 }
 

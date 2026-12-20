@@ -462,7 +462,7 @@ apiRoutes.post("/app/deploy", async (c) => {
           status: "rejected",
           error: err.message,
           pattern: err.pattern,
-          hint: "Remove references to cloud metadata endpoints from your build context.",
+          hint: err.hint,
         },
         400
       );
