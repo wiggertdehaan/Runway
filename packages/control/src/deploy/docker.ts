@@ -1,9 +1,9 @@
 import Docker from "dockerode";
+import { makeWorkDir } from "../util/workdir.js";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile, unlink } from "node:fs/promises";
+import { rm, writeFile, unlink } from "node:fs/promises";
 import { basename } from "node:path";
 import { createReadStream } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { extractTarSafe, tarLimits } from "./safe-tar.js";
@@ -321,7 +321,7 @@ export async function readFileFromImage(
     Cmd: ["/runway-never-started"],
     NetworkDisabled: true,
   });
-  const dir = await mkdtemp(join(tmpdir(), "runway-img-"));
+  const dir = await makeWorkDir("runway-img-");
   try {
     const stream = (await container.getArchive({ path })) as unknown as Readable;
     const archive = await new Promise<Buffer>((resolve, reject) => {

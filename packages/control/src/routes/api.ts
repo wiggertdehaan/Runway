@@ -1,4 +1,5 @@
 import { resolveHardening } from "../deploy/hardening.js";
+import { DeployQueueFullError } from "../deploy/slots.js";
 import { Hono, type Context } from "hono";
 import { apiAuth, type ApiEnv } from "../middleware/auth.js";
 import { apiAuthorize } from "../middleware/api-authorize.js";
@@ -386,7 +387,7 @@ apiRoutes.post("/app/deploy", async (c) => {
   }
 
   try {
-    const result = await deployApp({ app, tar: tarBuffer });
+    const result = await deployApp({ app, tar: tarBuffer, rejectWhenBusy: true });
     return c.json({
       status: result.stopped ? "deployed_stopped" : "deployed",
       ...(result.stopped
@@ -399,6 +400,9 @@ apiRoutes.post("/app/deploy", async (c) => {
         : undefined,
     });
   } catch (err: any) {
+    if (err instanceof DeployQueueFullError) {
+      return c.json({ status: "busy", error: err.message }, 429, { "Retry-After": String(err.retryAfterSeconds) });
+    }
     if (err instanceof ScanBlockedError) {
       // Keep app status untouched — the previous container is still
       // running. The deploy row is already recorded as "blocked".

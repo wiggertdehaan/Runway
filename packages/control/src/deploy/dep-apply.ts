@@ -11,8 +11,8 @@
  *   in a throwaway BuildKit build, the same sandbox every app build uses.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { makeWorkDirSync } from "../util/workdir.js";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseDockerfile } from "./base-images.js";
 import {
@@ -139,7 +139,7 @@ export async function applyDepUpdates(
     for (const update of us) result.skipped.push({ update, reason });
   };
 
-  const dir = mkdtempSync(join(tmpdir(), "runway-deps-"));
+  const dir = makeWorkDirSync("runway-deps-");
   try {
     const tarPath = join(dir, "ctx.tar");
     writeFileSync(tarPath, tar);
@@ -288,7 +288,7 @@ export function lockSyncDockerfile(nodeImage: string): string {
  */
 export const lockSyncViaBuildKit: LockSync = async (input) => {
   const { buildImageFromTar, readFileFromImage, removeImageByTag } = await import("./docker.js");
-  const dir = mkdtempSync(join(tmpdir(), "runway-locksync-"));
+  const dir = makeWorkDirSync("runway-locksync-");
   const imageTag = `runway-locksync-${input.appId.toLowerCase().replace(/[^a-z0-9-]/g, "-")}:t${Date.now().toString(36)}`;
   try {
     const ctx = join(dir, "ctx");

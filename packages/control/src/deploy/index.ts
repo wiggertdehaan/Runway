@@ -1,4 +1,5 @@
 import type { Readable } from "node:stream";
+import { deploySlots, maxQueuedDeploys } from "./slots.js";
 import { getApp, setDescriptionIfEmpty, updateApp, type App } from "../db/apps.js";
 import { readmeDescription } from "./readme.js";
 import {
@@ -91,6 +92,8 @@ export interface DeployInput {
   tar: Readable | Buffer;
   /** Build without the BuildKit layer cache (used by rebuilds). */
   noCache?: boolean;
+  /** Refuse (DeployQueueFullError) instead of waiting when the line for a deploy slot is long. Uploads set it. */
+  rejectWhenBusy?: boolean;
   /**
    * After starting the new container, wait for it to be healthy. If it
    * is not, put the previous image back and throw UnhealthyDeployError.
@@ -257,7 +260,15 @@ function resolveThreshold(app: App): Threshold {
   return effectiveThreshold(appThreshold, serverFloor, exempt);
 }
 
+/**
+ * One deploy, at most `maxConcurrentDeploys()` at a time (deploy/slots.ts): the rest wait.
+ * `rejectWhenBusy` (set for uploads over the API) refuses instead of queueing without limit.
+ */
 export async function deployApp(input: DeployInput): Promise<DeployResult> {
+  return deploySlots.run(() => runDeploy(input), input.rejectWhenBusy ? { maxQueue: maxQueuedDeploys() } : {});
+}
+
+async function runDeploy(input: DeployInput): Promise<DeployResult> {
   const { app, tar } = input;
   const imageTag = newImageTag(app.id);
   const containerName = appContainerName(app.id);

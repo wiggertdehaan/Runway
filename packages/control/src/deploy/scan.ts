@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { makeWorkDir } from "../util/workdir.js";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { extractTarSafe, tarLimits } from "./safe-tar.js";
@@ -196,7 +196,7 @@ async function runTrivy(args: string[]): Promise<string> {
 }
 
 export async function scanSource(tarBuffer: Buffer): Promise<Finding[]> {
-  const workDir = await mkdtemp(join(tmpdir(), "runway-scan-"));
+  const workDir = await makeWorkDir("runway-scan-");
   const tarPath = join(workDir, "source.tar");
   const srcDir = join(workDir, "src");
   try {
