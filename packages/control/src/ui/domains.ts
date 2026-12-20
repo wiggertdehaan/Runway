@@ -57,6 +57,8 @@ export function renderDomainsPage(input: {
   flash?: { saved?: boolean; error?: string | null; sync?: string | null; apiError?: string | null };
   /** Old names of all apps (rendered as a card, with the 80/443 note). */
   oldNames?: string;
+  /** "Ports closed" is ticked but the gateway still publishes 80/443 (or that cannot be checked). */
+  portsWarning?: string | null;
 }): string {
   const f = input.flash ?? {};
   const rows = input.domains
@@ -90,6 +92,7 @@ export function renderDomainsPage(input: {
     ${f.apiError ? `<div class="error">${esc(f.apiError)}</div>` : ""}
     ${f.sync ? `<div class="card">${esc(f.sync)}</div>` : ""}
 
+    ${input.portsWarning ? `<div class="error" id="ports-warning">${esc(input.portsWarning)}</div>` : ""}
     ${input.oldNames ?? ""}
 
     <div class="card" id="tunnel">

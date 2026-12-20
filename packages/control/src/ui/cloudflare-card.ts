@@ -65,7 +65,7 @@ function renderServiceTokenBlock(cfg: CfConfig, st: ServiceTokenView): string {
   </div>`;
 }
 
-export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | null; test?: string | null; serviceToken?: ServiceTokenView } = {}): string {
+export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | null; test?: string | null; serviceToken?: ServiceTokenView; portsWarning?: string | null } = {}): string {
   const status = cfg.enabled ? "&#9679; On" : "&#9675; Off";
   const test =
     opts.test === "ok"
@@ -80,6 +80,7 @@ export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | nul
       On, Runway can put the dashboard and apps behind Cloudflare Access through a tunnel.
     </p>
     ${opts.error ? `<div class="error">${esc(opts.error)}</div>` : ""}
+    ${opts.portsWarning ? `<div class="error" id="ports-warning">${esc(opts.portsWarning)}</div>` : ""}
     ${test}
     <form method="POST" action="/settings/cloudflare">
       <label class="check"><input type="checkbox" name="enabled" value="1"${cfg.enabled ? " checked" : ""} /> Use Cloudflare on this instance</label>
@@ -89,7 +90,7 @@ export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | nul
         <input type="text" name="team_domain" value="${esc(cfg.teamDomain)}" placeholder="Access team domain, e.g. yourteam.cloudflareaccess.com" />
         <textarea name="email_domains" rows="2" placeholder="Allowed e-mail domains, e.g. example.com, example.org">${esc(cfg.allowedEmailDomains.join(", "))}</textarea>
         <input type="text" name="idps" value="${esc(cfg.allowedIdps.join(", "))}" placeholder="Identity provider ids (optional; empty = all enabled, one-time PIN included)" />
-        <label class="check"><input type="checkbox" name="origin_locked" value="1"${cfg.originLocked ? " checked" : ""} /> Ports 80/443 on this server are closed (then the visitor address from Cloudflare is trusted)</label>
+        <label class="check"><input type="checkbox" name="origin_locked" value="1"${cfg.originLocked ? " checked" : ""} /> Ports 80/443 on this server are closed (what the redirector for old names relies on)</label>
       </div>
       <p class="hint" style="margin:0.5rem 0">Token rights: Zone DNS edit, Cloudflare Tunnel edit and Access apps and policies edit, for the zones and account you use.</p>
       <div class="flex"><button type="submit" style="width:auto">Save</button></div>

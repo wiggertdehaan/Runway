@@ -1,4 +1,5 @@
 import { getSetting } from "../db/settings.js";
+import { refreshCloudflaredAddresses, setCloudflaredAddresses } from "./peer.js";
 import { deleteSetting, setSetting } from "../db/settings.js";
 import { listApps } from "../db/apps.js";
 import type { CloudflareApi } from "./api.js";
@@ -112,8 +113,11 @@ export async function reconcileInstance(docker: CloudflaredDocker): Promise<Reco
   const api = cloudflareApiForInstance();
   const tunnelId = getSetting("cf_tunnel_id");
   const tunnelToken = getSetting("cf_tunnel_token");
-  if (!isCfEnabled() || !api || !tunnelId || !tunnelToken) return null;
-  return reconcileCloudflare({
+  if (!isCfEnabled() || !api || !tunnelId || !tunnelToken) {
+    setCloudflaredAddresses([]); // nothing is believed without a tunnel
+    return null;
+  }
+  const result = await reconcileCloudflare({
     api,
     docker,
     domains: listCfDomains(),
@@ -125,6 +129,9 @@ export async function reconcileInstance(docker: CloudflaredDocker): Promise<Reco
     apiServiceTokenId: getSetting("cf_api_service_token_id") || undefined,
     refreshRoutes: refreshCfAccessRoutes,
   });
+  // The visitor address from Cloudflare is believed only for requests that came out of this container.
+  await refreshCloudflaredAddresses();
+  return result;
 }
 
 /**

@@ -1,4 +1,5 @@
 import type { Context, Next } from "hono";
+import { requestCameThroughTunnel } from "../cloudflare/peer.js";
 import { db } from "../db/index.js";
 import { isIP } from "node:net";
 import { visitorIp } from "../auth/basic-gate.js";
@@ -79,7 +80,9 @@ export function cloudflareVisitorIp(c: Context): string | null {
   const header = c.req.header("cf-connecting-ip")?.trim();
   if (!header || !isIP(header)) return null;
   const verified = (c as Context & { get: (k: string) => unknown }).get("cfVerified") === true;
-  return verified || getCfConfig().originLocked ? header : null;
+  // Believed only for a request that provably came out of the cloudflared container (cloudflare/peer.ts).
+  // The "ports closed" tick is a statement, not proof: with a port still open, a header is whatever the client wrote.
+  return verified || requestCameThroughTunnel(c.req.header("x-forwarded-for")) ? header : null;
 }
 
 function getSocketRemoteAddress(c: Context): string | null {

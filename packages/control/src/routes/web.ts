@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { checkGatewayPorts, portsClosedWarning } from "../cloudflare/peer.js";
 import { checkAppAccessDomains } from "../cloudflare/access-domains.js";
 import { dashboardAuditEntry } from "../util/dashboard-audit.js";
 import { USERNAME_HINT, isValidUsername } from "../util/username.js";
@@ -3137,7 +3138,8 @@ webRoutes.post("/users/:id/2fa/unlock", (c) => {
 
 // ── Settings ─────────────────────────────────────────────
 
-webRoutes.get("/settings", (c) => {
+webRoutes.get("/settings", async (c) => {
+  const portsWarning = isCfEnabled() ? portsClosedWarning(getCfConfig().originLocked, await checkGatewayPorts()) : null;
   const user = c.get("user");
   const baseDomain = getSetting("base_domain") ?? "";
   const webhookUrl = getSetting("webhook_url") ?? "";
@@ -3341,6 +3343,7 @@ webRoutes.get("/settings", (c) => {
 
           ${renderCloudflareCard(getCfConfig(), {
             error: cfErrorFromQuery(error),
+            portsWarning,
             test: c.req.query("cf_test") ? cfTestText(c.req.query("cf_test")!) : null,
             serviceToken: (() => {
               const raw = peekKey(CF_SERVICE_REVEAL, user.id);
@@ -3487,6 +3490,7 @@ webRoutes.get("/domains", async (c) => {
         tunnelId,
         tunnelRunning,
         actions,
+        portsWarning: portsClosedWarning(getCfConfig().originLocked, await checkGatewayPorts()),
         oldNames: renderOldNamesOverview({
           rows: listOldNames().flatMap((n) => {
             const a = getApp(n.app_id);

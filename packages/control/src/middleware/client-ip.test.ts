@@ -1,5 +1,6 @@
 /** getClientIp and the Cloudflare visitor address: forged proxy headers are ignored, with and without Cloudflare. */
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { setCloudflaredAddresses } from "../cloudflare/peer.js";
 import { Hono } from "hono";
 import { migrate } from "../db/index.js";
 import { deleteSetting, setSetting } from "../db/settings.js";
@@ -41,10 +42,15 @@ describe("with Cloudflare on", () => {
     setSetting("cf_enabled", "1");
     expect(await ask({ "cf-connecting-ip": "6.6.6.6", "x-forwarded-for": "203.0.113.9" })).toBe("203.0.113.9");
   });
-  it("is used once the admin states that ports 80/443 are closed (all traffic is the tunnel)", async () => {
+  it("is used for a request that provably came out of the cloudflared container, not because an admin ticked 'ports closed'", async () => {
     setSetting("cf_enabled", "1");
     setSetting("cf_origin_locked", "1");
+    // ticked only: the header could have been written by anybody who reaches Traefik, so it is not believed
+    expect(await ask({ "cf-connecting-ip": "198.51.100.77", "x-forwarded-for": "6.6.6.6, 172.19.0.9" })).toBe("172.19.0.9");
+    // cloudflared's own address is the last X-Forwarded-For entry (the one Traefik wrote): now it is
+    setCloudflaredAddresses(["172.19.0.9"]);
     expect(await ask({ "cf-connecting-ip": "198.51.100.77", "x-forwarded-for": "6.6.6.6, 172.19.0.9" })).toBe("198.51.100.77");
+    setCloudflaredAddresses([]);
   });
   it("a malformed CF-Connecting-IP is ignored, and a forged X-Forwarded-For still never wins", async () => {
     setSetting("cf_enabled", "1");
