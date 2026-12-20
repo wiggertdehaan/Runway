@@ -204,6 +204,9 @@ for actions (configure, deploy, rollback). All paths are under
 | DELETE | \`/app\`                      | \`{"confirm":"<exact app name>"}\` — moves the app to the trash: stopped, hidden, address and data kept 7 days, restorable by a person in the dashboard. No permanent delete via the API. Afterwards this key answers 410. |
 | PUT    | \`/app/scan-threshold\`         | \`{"threshold":"low|medium|high|critical|none"}\`                                       |
 | PUT    | \`/app/domain\`                 | \`{"custom_domain":"app.example.com"}\` or \`{"custom_domain":null}\`                    |
+| GET    | \`/app/old-names\`             | — the app's old host names, what each does, who answers (gateway or redirector)         |
+| PUT    | \`/app/old-names\`             | \`{"host":"old.apps.example.org","mode":"redirect"}\` — add (or change the mode of) an old name; \`mode\` is \`redirect\` (default) or \`serve\` (public apps only) |
+| DELETE | \`/app/old-names\`             | \`{"host":"old.apps.example.org"}\` — remove it                                          |
 | PUT    | \`/app/basic-auth\`             | \`{"enabled":true,"username":"…","password":"…"}\` (12+ chars; leave \`password\` out and Runway generates one and returns it once as \`generated_password\`) or \`{"enabled":false}\` |
 | GET    | \`/app/sso\`                    | —                                                                                      |
 | PUT    | \`/app/sso\`                    | \`{"enabled":true,"allowed_emails":["a@b.com"]}\`                                       |
@@ -652,6 +655,19 @@ curl -sS -X PUT ${base}/api/v1/app/domain \\
 
 The custom domain takes effect immediately — Traefik updates its
 routing configuration on the fly, no redeploy required.
+
+### Old names (a name the app used to have)
+
+An app that moved to a new name can keep its old name alive as a redirect:
+\`PUT /api/v1/app/old-names {"host":"old.apps.example.org"}\`. The old name
+answers ONLY with a permanent redirect (301, path and query kept) to the app's
+current name, never with the app, so it is no way around the access rules of
+the new name. Point the old name's DNS at the Runway server; Runway gets its own
+certificate for it. \`"mode":"serve"\` lets the old name answer as the app too,
+and is refused unless the app is public (Cloudflare Access off, no single
+sign-on). While old names exist, ports 80/443 cannot simply be closed: with
+Cloudflare on and "ports closed" set, a separate minimal redirector container
+holds them and only redirects. \`GET /api/v1/app/old-names\` shows who answers.
 
 ## Health check
 

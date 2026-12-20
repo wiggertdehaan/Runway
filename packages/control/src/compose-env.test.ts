@@ -31,6 +31,8 @@ const INTERNAL = new Set([
   "UPLOAD_DIR",
   "KEV_CACHE_PATH",
   "GATEWAY_CONTAINER",
+  "REDIRECTOR_CONFIG_DIR", // where the redirector volume is mounted in control
+  "TMPDIR", // set by control itself at start (to the work folder)
 ]);
 
 function sourceFiles(dir: string, out: string[] = []): string[] {

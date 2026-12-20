@@ -55,6 +55,8 @@ export function renderDomainsPage(input: {
   tunnelRunning?: boolean | null;
   actions: DnsAction[];
   flash?: { saved?: boolean; error?: string | null; sync?: string | null; apiError?: string | null };
+  /** Old names of all apps (rendered as a card, with the 80/443 note). */
+  oldNames?: string;
 }): string {
   const f = input.flash ?? {};
   const rows = input.domains
@@ -87,6 +89,8 @@ export function renderDomainsPage(input: {
     ${f.error ? `<div class="error">${esc(f.error)}</div>` : ""}
     ${f.apiError ? `<div class="error">${esc(f.apiError)}</div>` : ""}
     ${f.sync ? `<div class="card">${esc(f.sync)}</div>` : ""}
+
+    ${input.oldNames ?? ""}
 
     <div class="card" id="tunnel">
       <h2>Tunnel</h2>

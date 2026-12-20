@@ -17,6 +17,9 @@ export default defineConfig({
       GATEWAY_CONFIG_DIR: join(tmpdir(), "runway-test-gateway"),
       // Deploy uploads are streamed to disk; keep them out of ./uploads.
       UPLOAD_DIR: join(tmpdir(), "runway-test-uploads"),
+      // Scratch folders and the redirector config also stay out of the working directory and /.
+      RUNWAY_WORK_DIR: join(tmpdir(), "runway-test-work"),
+      REDIRECTOR_CONFIG_DIR: join(tmpdir(), "runway-test-redirector"),
     },
   },
 });

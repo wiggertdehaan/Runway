@@ -764,6 +764,23 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
   sidebars (`identity.test.ts` measures it); a custom colour is allowed and
   only gets a hint when it is faint.
 
+### Old names, scratch space, parallel deploys (security series E)
+- `app_old_names` (host PRIMARY KEY, app_id, mode) holds an app's old host names. They are
+  NEVER in `apps.domain`/`custom_domain`: everything that derives hosts from those columns (DNS
+  records, tunnel ingress, Cloudflare Access, forward-auth `getAppByDomain`) must not see them.
+  `isDomainTaken` includes them (nobody may take an old name as its own name).
+- An old name does ONE thing: 301 to `primaryHost(app)` (`deploy/redirects.ts`). It "serves"
+  the app only when `canServeOldNames` says so (CF off or the app public, no SSO, redirector not
+  active); `effectiveMode` falls back to redirect on any doubt. `deploy/old-names-plan.ts` is
+  the one place that decides; `syncOldNames` (`old-names-sync.ts`) writes `old-names.yml` for
+  Traefik, or, when Cloudflare is on with `cf_origin_locked` and names exist, the redirector's
+  Caddyfile and container (`deploy/redirector.ts`). Add/remove goes through
+  `deploy/old-names-actions.ts` (API and dashboard share it).
+- `util/workdir.ts` is where scans, Dockerfile analysis, dep updates and image reads write: on
+  the data volume, never `tmpdir()` (RAM). `deploy/slots.ts` limits parallel deploys; an upload
+  past `RUNWAY_MAX_QUEUED_DEPLOYS` gets 429.
+- `assertSafeHostConfig` is an allowlist (`ALLOWED_HOSTCONFIG_KEYS`).
+
 ## Migrations
 
 `packages/control/src/db/index.ts` runs `migrate()` on startup. It

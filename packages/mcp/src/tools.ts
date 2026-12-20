@@ -696,6 +696,37 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
   );
 
   tool(
+    "runway_get_old_names",
+    "List the old host names of the Runway app and what each one does now. An old name is a name the app used to have (say an earlier domain): it answers ONLY with a permanent redirect (301) to the app's current name and never with the app itself, so it is no way around the access rules of the new name. Shows the app's current name, whether the gateway or the separate redirector answers, and whether ports 80/443 can be closed.",
+    {},
+    async (client) => ({
+      content: [{ type: "text", text: JSON.stringify(await client.getOldNames(), null, 2) }],
+    })
+  );
+
+  tool(
+    "runway_set_old_name",
+    "Add or remove an old host name for the Runway app, so people and links that still use it land on the current name (301, path and query kept). DNS of the old name must point at this Runway server (or its redirector); Runway gets its own TLS certificate for it. Mode 'redirect' (default) only redirects. Mode 'serve' lets the old name answer as the app as well, and is only allowed for a PUBLIC app (Cloudflare Access off, no single sign-on); otherwise it is refused, and a name stored as 'serve' falls back to redirecting by itself when the app stops being public. While old names exist, ports 80/443 cannot simply be closed: with Cloudflare on and 'ports closed' set, a separate minimal redirector container holds them.",
+    {
+      host: z.string().describe('The old name, e.g. "locatie.apps.example.org".'),
+      action: z.enum(["add", "remove"]).optional().describe("add (default) or remove."),
+      mode: z.enum(["redirect", "serve"]).optional().describe("redirect (default) or serve (public apps only). Ignored for remove."),
+    },
+    async (client, { host, action, mode }) => {
+      const result =
+        action === "remove" ? await client.removeOldName(host) : await client.addOldName(host, mode ?? "redirect");
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${action === "remove" ? "Removed" : "Saved"} old name ${host}.\n\n${JSON.stringify(result, null, 2)}`,
+          },
+        ],
+      };
+    }
+  );
+
+  tool(
     "runway_set_healthcheck",
     "Configure a health check path for the Runway app. The server will periodically GET this path inside the container. If it returns a non-2xx status, the container is marked unhealthy. Set to null to disable health checks.",
     {

@@ -253,7 +253,10 @@ export function isDomainTaken(domain: string, exceptAppId: string): boolean {
         WHERE id != ? AND (lower(domain) = ? OR lower(custom_domain) = ?) LIMIT 1`
     )
     .get(exceptAppId, host, host);
-  return !!row;
+  if (row) return true;
+  // An old name belongs to whoever registered it: no app (not even the same one)
+  // may take it as its own name, or the redirect and the app would fight over it.
+  return !!db.prepare(`SELECT 1 AS taken FROM app_old_names WHERE host = ? LIMIT 1`).get(host);
 }
 
 /** Does this user own the app? An app without an owner is nobody's. */

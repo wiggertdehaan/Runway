@@ -55,9 +55,13 @@ services:
       - "--accesslog=true"
       - "--accesslog.format=json"
       - "--accesslog.filepath=/logs/access.log"
+    # With Cloudflare on and old names that must keep redirecting, the redirector container
+    # (managed by Runway) holds 80/443 and the gateway must publish nothing there: set
+    # RUNWAY_GATEWAY_BIND=127.0.0.1 and the two ports to unused ones, e.g. 18080 and 18443,
+    # then tick "ports closed" in Settings. Without Cloudflare leave all of this alone.
     ports:
-      - "80:80"
-      - "443:443"
+      - "${RUNWAY_GATEWAY_BIND:-0.0.0.0}:${RUNWAY_GATEWAY_HTTP_PORT:-80}:80"
+      - "${RUNWAY_GATEWAY_BIND:-0.0.0.0}:${RUNWAY_GATEWAY_HTTPS_PORT:-443}:443"
     volumes:
       - gateway-config:/config
       - gateway-data:/data
@@ -128,6 +132,8 @@ services:
       # idle/active label and a 7-day sparkline without contacting
       # Traefik directly.
       - gateway-logs:/gateway-logs:ro
+      # The redirector's Caddyfile (read by the redirector container through the volume's fixed name).
+      - redirector-config:/redirector-config
     environment:
       - DB_PATH=/data/runway.db
       - PORT=3000
@@ -145,8 +151,12 @@ services:
       # basic-auth lockout and flood guard to find the visitor's address. 0 = the connection's
       # own address (right when visitors reach Traefik directly).
       - RUNWAY_PROXY_DEPTH=${RUNWAY_PROXY_DEPTH:-}
+      # Redirector for old names (see Operations): image override and the address Let's Encrypt writes to.
+      - REDIRECTOR_IMAGE=${REDIRECTOR_IMAGE:-}
+      - ACME_EMAIL=${ACME_EMAIL:-}
       # Deploys that build and scan at the same time (the rest wait), and how many may wait
       # before an upload is refused with 429. Scratch space is on the data volume (RUNWAY_WORK_DIR).
+      - RUNWAY_WORK_DIR=${RUNWAY_WORK_DIR:-}
       - RUNWAY_MAX_CONCURRENT_DEPLOYS=${RUNWAY_MAX_CONCURRENT_DEPLOYS:-}
       - RUNWAY_MAX_QUEUED_DEPLOYS=${RUNWAY_MAX_QUEUED_DEPLOYS:-}
       - RUNWAY_HARDENING=${RUNWAY_HARDENING:-}
@@ -215,6 +225,9 @@ volumes:
   buildkit-cache:
   build-exchange:
   trivy-cache:
+  # Named explicitly: Runway starts the redirector container itself and mounts this volume by name.
+  redirector-config:
+    name: runway-redirector-config
 
 networks:
   # Control plane ↔ gateway. Not reachable by deployed apps or by

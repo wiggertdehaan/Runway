@@ -1,4 +1,5 @@
 import { serve } from "@hono/node-server";
+import { syncOldNames } from "./deploy/old-names-sync.js";
 import { mkdirSync } from "node:fs";
 import { cleanupStaleWorkDirs, workRoot } from "./util/workdir.js";
 import { migrate } from "./db/index.js";
@@ -52,6 +53,7 @@ startActivityTailer();
 
 // Hourly housekeeping
 setInterval(() => {
+  void syncOldNames();
   void cleanupStaleWorkDirs();
   deleteExpiredSessions();
   cleanupExpiredEntries();
@@ -158,6 +160,11 @@ try {
 } catch (err) {
   console.error("Route repair failed:", err);
 }
+
+// Old names of apps: redirect routes (or the redirector container) in line with the database.
+void syncOldNames().then((r) => {
+  if (r.errors.length) console.error("Old names sync:", r.errors.join("; "));
+});
 
 // Each app has its own network; the gateway is attached to them at runtime, so
 // recreating the gateway container (docker compose up) detaches it from all of

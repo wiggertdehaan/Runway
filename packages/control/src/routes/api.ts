@@ -1,4 +1,9 @@
 import { resolveHardening } from "../deploy/hardening.js";
+import { listOldNamesForApp } from "../db/old-names.js";
+import { OLD_NAME_MESSAGES, currentCf, effectiveMode, primaryHost, type OldNameError } from "../util/old-names.js";
+import { deleteOldName, saveOldName } from "../deploy/old-names-actions.js";
+import { computeOldNamePlan } from "../deploy/old-names-plan.js";
+import { syncOldNames } from "../deploy/old-names-sync.js";
 import { DeployQueueFullError } from "../deploy/slots.js";
 import { Hono, type Context } from "hono";
 import { apiAuth, type ApiEnv } from "../middleware/auth.js";
@@ -738,7 +743,61 @@ apiRoutes.put("/app/domain", async (c) => {
     });
   }
 
+  // The app's current name changed: its old names must point at the new one.
+  await syncOldNames();
+
   return c.json(toConfigResponse(updated));
+});
+
+// ── Old names (redirect to the current name) ────────────
+//
+// An old host name answers ONLY with a permanent redirect to the app's current
+// name, never with the app. "serve" (answer as the app too) exists for public
+// apps only; whenever a condition fails the name redirects. See util/old-names.ts.
+
+function oldNamesView(appId: string) {
+  const app = getApp(appId)!;
+  const cf = currentCf();
+  const plan = computeOldNamePlan();
+  return {
+    app_id: appId,
+    target: primaryHost(app),
+    names: listOldNamesForApp(appId).map((n) => ({
+      host: n.host,
+      mode: n.mode,
+      effective: n.mode === "serve" && effectiveMode(n, app, cf) === "serve" ? "serve" : "redirect",
+    })),
+    answered_by: plan.useRedirector ? "redirector" : "gateway",
+    // Ports 80/443 cannot be closed while old names exist unless the redirector holds them.
+    ports_note: plan.anyNames && !plan.useRedirector && cf.enabled
+      ? "Old names exist: 80/443 stay open on the gateway until Cloudflare is on with ports closed, when the redirector takes over."
+      : null,
+  };
+}
+
+apiRoutes.get("/app/old-names", (c) => c.json(oldNamesView(c.get("app").id)));
+
+apiRoutes.put("/app/old-names", async (c) => {
+  const app = c.get("app");
+  const body = await jsonBody(c);
+  if (!body || typeof body !== "object" || typeof body.host !== "string") {
+    return c.json({ error: 'Expected JSON body with "host" (and optionally "mode": "redirect" | "serve")' }, 400);
+  }
+  if (body.mode !== undefined && body.mode !== "redirect" && body.mode !== "serve") {
+    return c.json({ error: 'mode must be "redirect" or "serve"' }, 400);
+  }
+  const done = await saveOldName(app, body.host, body.mode === "serve" ? "serve" : "redirect");
+  if (!done.ok) return c.json({ error: OLD_NAME_MESSAGES[done.error as OldNameError] ?? "Not found", code: done.error }, 400);
+  return c.json({ ...oldNamesView(app.id), ...(done.sync.errors.length ? { sync_errors: done.sync.errors } : {}) });
+});
+
+apiRoutes.delete("/app/old-names", async (c) => {
+  const app = c.get("app");
+  const body = await jsonBody(c);
+  const host = typeof body?.host === "string" ? body.host : (c.req.query("host") ?? "");
+  const done = await deleteOldName(app, host);
+  if (!done.ok) return c.json({ error: "No such old name for this app" }, 404);
+  return c.json({ ...oldNamesView(app.id), ...(done.sync.errors.length ? { sync_errors: done.sync.errors } : {}) });
 });
 
 // ── Basic auth ──────────────────────────────────────────

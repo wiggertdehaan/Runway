@@ -245,6 +245,19 @@ export class RunwayClient {
     });
   }
 
+  /** The old host names of the app and what each does (redirect, or serve for a public app). */
+  async getOldNames(): Promise<unknown> {
+    return this.request("/app/old-names");
+  }
+
+  async addOldName(host: string, mode: "redirect" | "serve"): Promise<unknown> {
+    return this.request("/app/old-names", { method: "PUT", body: JSON.stringify({ host, mode }) });
+  }
+
+  async removeOldName(host: string): Promise<unknown> {
+    return this.request("/app/old-names", { method: "DELETE", body: JSON.stringify({ host }) });
+  }
+
   async setHealthCheck(path: string | null): Promise<AppConfig> {
     return this.request("/app/healthcheck", {
       method: "PUT",
