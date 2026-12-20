@@ -61,3 +61,35 @@ export class SlotLimiter {
 }
 
 export const deploySlots = new SlotLimiter(maxConcurrentDeploys);
+
+/**
+ * One deploy of an app at a time. Two builds of the same app (a second upload while the first still
+ * builds, a rebuild and an upload) would both write the app's container, image tag and stored source;
+ * the second waits for the first. Different apps do not wait for each other here (deploySlots limits
+ * the total).
+ */
+export class KeyedLock {
+  private tails = new Map<string, Promise<void>>();
+
+  /** Number of keys that have a job running or waiting. */
+  get size(): number {
+    return this.tails.size;
+  }
+
+  async run<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.tails.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    const tail = prev.then(() => mine);
+    this.tails.set(key, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.tails.get(key) === tail) this.tails.delete(key);
+    }
+  }
+}
+
+export const appDeployLocks = new KeyedLock();

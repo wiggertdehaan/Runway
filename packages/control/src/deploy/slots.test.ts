@@ -82,3 +82,36 @@ describe("settings", () => {
     expect(maxQueuedDeploys()).toBe(8);
   });
 });
+
+describe("KeyedLock: one deploy of an app at a time", () => {
+  it("runs the jobs of one key in order, one at a time, and different keys side by side", async () => {
+    const { KeyedLock } = await import("./slots.js");
+    const lock = new KeyedLock();
+    const log: string[] = [];
+    const a1 = gate();
+    const a2 = gate();
+    const b1 = gate();
+    const j1 = lock.run("app-a", async () => { log.push("a1 start"); await a1.p; log.push("a1 end"); });
+    const j2 = lock.run("app-a", async () => { log.push("a2 start"); await a2.p; log.push("a2 end"); });
+    const j3 = lock.run("app-b", async () => { log.push("b1 start"); await b1.p; log.push("b1 end"); });
+    await tick();
+    expect(log).toEqual(["a1 start", "b1 start"]); // a2 waits for a1, b does not
+    a1.open();
+    await tick();
+    expect(log).toEqual(["a1 start", "b1 start", "a1 end", "a2 start"]);
+    a2.open();
+    b1.open();
+    await Promise.all([j1, j2, j3]);
+    expect(lock.size).toBe(0); // nothing is kept after the jobs are done
+  });
+
+  it("a failing job does not block the next one, and its error still reaches its caller", async () => {
+    const { KeyedLock } = await import("./slots.js");
+    const lock = new KeyedLock();
+    const bad = lock.run("x", async () => { throw new Error("boom"); });
+    const good = lock.run("x", async () => "fine");
+    await expect(bad).rejects.toThrow("boom");
+    expect(await good).toBe("fine");
+    expect(lock.size).toBe(0);
+  });
+});

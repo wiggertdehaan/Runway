@@ -1,5 +1,5 @@
 import type { Readable } from "node:stream";
-import { deploySlots, maxQueuedDeploys } from "./slots.js";
+import { appDeployLocks, deploySlots, maxQueuedDeploys } from "./slots.js";
 import { getApp, setDescriptionIfEmpty, updateApp, type App } from "../db/apps.js";
 import { readmeDescription } from "./readme.js";
 import {
@@ -265,7 +265,10 @@ function resolveThreshold(app: App): Threshold {
  * `rejectWhenBusy` (set for uploads over the API) refuses instead of queueing without limit.
  */
 export async function deployApp(input: DeployInput): Promise<DeployResult> {
-  return deploySlots.run(() => runDeploy(input), input.rejectWhenBusy ? { maxQueue: maxQueuedDeploys() } : {});
+  // First this app's own turn (no two builds of one app at once), then a slot in the total.
+  return appDeployLocks.run(input.app.id, () =>
+    deploySlots.run(() => runDeploy(input), input.rejectWhenBusy ? { maxQueue: maxQueuedDeploys() } : {})
+  );
 }
 
 async function runDeploy(input: DeployInput): Promise<DeployResult> {
