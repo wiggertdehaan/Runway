@@ -6,8 +6,12 @@ import Docker from "dockerode";
  * gateway lives, and dials out to Cloudflare: no published ports.
  */
 export const CLOUDFLARED_CONTAINER = "runway-cloudflared";
+// Pinned by tag AND digest (the multi-arch index of the tag): the tag alone can be moved
+// under us. Bump both together, check the digest with
+// `docker buildx imagetools inspect cloudflare/cloudflared:<tag>`.
 // Override with CLOUDFLARED_IMAGE to move to a newer release.
-export const DEFAULT_CLOUDFLARED_IMAGE = "cloudflare/cloudflared:2025.11.1";
+export const DEFAULT_CLOUDFLARED_IMAGE =
+  "cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4";
 export const INTERNAL_NETWORK = "runway-internal";
 
 export function cloudflaredImage(env: NodeJS.ProcessEnv = process.env): string {
