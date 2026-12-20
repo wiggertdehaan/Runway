@@ -37,7 +37,7 @@ describe("/settings Cloudflare card", () => {
     expect(await (await get("/settings", "root")).text()).toContain("Cloudflare Zero Trust");
     await post("root", "/settings/cloudflare", valid);
     const html = await (await get("/settings", "root")).text();
-    expect(html).toContain("&#9679; On");
+    expect(html).toContain('<span class="badge badge-ok">on</span>');
     expect(html).not.toContain(TOKEN);
     expect(html).toContain("work.cloudflareaccess.com");
   });

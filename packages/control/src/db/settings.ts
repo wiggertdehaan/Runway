@@ -41,7 +41,8 @@ export type SettingKey =
   | "cf_tunnel_token"
   | "cf_api_service_token_id"
   | "cf_api_service_token_client_id"
-  | "cf_api_service_applied";
+  | "cf_api_service_applied"
+  | "cf_last_sync";
 
 export function getSetting(key: SettingKey): string | undefined {
   const row = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as

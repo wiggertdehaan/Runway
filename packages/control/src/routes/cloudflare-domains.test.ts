@@ -32,7 +32,7 @@ function turnOn() {
   setCloudflaredDocker(cfd);
 }
 afterEach(() => {
-  for (const k of ["cf_enabled", "cf_api_token", "cf_account_id", "cf_team_domain", "cf_allowed_email_domains", "cf_origin_locked", "cf_tunnel_id", "cf_tunnel_token", "base_domain"] as const) deleteSetting(k);
+  for (const k of ["cf_enabled", "cf_api_token", "cf_account_id", "cf_team_domain", "cf_allowed_email_domains", "cf_origin_locked", "cf_tunnel_id", "cf_tunnel_token", "base_domain", "cf_last_sync"] as const) deleteSetting(k);
   db.exec("DELETE FROM cf_domains");
   setCloudflareApiFactory(null);
   setCloudflaredDocker(null);
@@ -91,13 +91,13 @@ describe("with Cloudflare on", () => {
     updateApp(a.id, { domain: "leden.example.app" } as never);
     const page = await (await get("/domains")).text();
     expect(page).toContain("runway.example.app");
-    expect(page).toContain("will be created");
+    expect(page).toContain('<span class="badge badge-info">create</span>');
     expect(fake.records).toEqual([]); // viewing changed nothing
     expect(loc(await post("root", "/domains/sync"))).toMatch(/^\/domains\?sync=\d+#dns$/);
     expect(fake.records.map((r) => r.name).sort()).toEqual(["leden.example.app", "runway.example.app"]);
     expect(fake.records.every((r) => r.content.endsWith(".cfargotunnel.com"))).toBe(true);
     expect(cfd.state?.running).toBe(true);
-    expect((await (await get("/domains")).text())).toContain("<strong>running</strong>");
+    expect((await (await get("/domains")).text())).toContain('<span class="badge badge-ok">online</span>');
     db.prepare("DELETE FROM apps WHERE id = ?").run(a.id);
   });
 
@@ -146,5 +146,67 @@ describe("with Cloudflare on", () => {
     const r = await get("/domains");
     expect(r.status).toBe(200);
     expect(await r.text()).toContain("Cloudflare did not answer");
+  });
+});
+
+describe("the Domains page layout", () => {
+  it("lists the setup steps, a real table, a danger Remove with a confirmation, and Save disabled until a change", async () => {
+    turnOn();
+    await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "apps"]]);
+    const page = await (await get("/domains")).text();
+    expect(page).toContain('id="steps"');
+    for (const t of ["Cloudflare connection", "Tunnel", "Managed domains", "Base domain is on a managed domain", "Last sync", "Ports 80/443 closed"]) expect(page).toContain(t);
+    expect(page).toMatch(/<th class="role-col">Dashboard<\/th><th class="role-col">App base<\/th><th class="role-col">Own domains<\/th>/);
+    expect(page).toMatch(/data-confirm="Remove example\.app\? Runway&#39;s own DNS records in this zone are deleted/);
+    expect(page).toContain('class="danger btn-sm"');
+    expect(page).toMatch(/data-dirty>[^]*?<button type="submit" class="btn-sm" data-save disabled>/);
+    // a CSP-clean page: no inline handlers
+    expect(page).not.toMatch(/\son(click|change|submit)=/i);
+  });
+
+  it("hides the add form when no zone is left", async () => {
+    turnOn();
+    await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "apps"]]);
+    await post("root", "/domains/add", [["zone_id", "z2"], ["roles", "own"]]);
+    const page = await (await get("/domains")).text();
+    expect(page).not.toContain('action="/domains/add"');
+    expect(page).toContain("Every zone this token can reach is already managed.");
+  });
+
+  it("warns when a zone has the App base role but the base domain is elsewhere, and offers Use as base domain", async () => {
+    turnOn();
+    setSetting("base_domain", "apps.example.org");
+    await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "apps"]]);
+    const page = await (await get("/domains")).text();
+    expect(page).toContain('id="base-warning"');
+    expect(page).toContain("apps get no name in example.app yet");
+    expect(page).toContain('action="/domains/z1/base"');
+    expect(page).toContain("Apps that exist keep the name they have now");
+    expect(loc(await post("root", "/domains/z1/base"))).toBe("/domains?saved=1#steps");
+    expect(getSetting("base_domain")).toBe("example.app");
+    const after = await (await get("/domains")).text();
+    expect(after).not.toContain('id="base-warning"');
+    expect(after).not.toContain('action="/domains/z1/base"');
+    const row = db.prepare(`SELECT detail FROM audit_log WHERE action = 'base_domain_changed' ORDER BY id DESC LIMIT 1`).get() as { detail: string };
+    expect(row.detail).toContain("apps.example.org -> example.app");
+  });
+
+  it("refuses a zone without the App base role as base domain, and members cannot use the route", async () => {
+    turnOn();
+    await post("root", "/domains/add", [["zone_id", "z2"], ["roles", "own"]]);
+    expect(loc(await post("root", "/domains/z2/base"))).toBe("/domains?error=base_role");
+    expect(getSetting("base_domain")).toBeUndefined();
+    expect((await post("alice", "/domains/z2/base")).status).not.toBe(200);
+    expect(getSetting("base_domain")).toBeUndefined();
+  });
+
+  it("shows the last sync once one has run", async () => {
+    turnOn();
+    process.env.DASHBOARD_DOMAIN = "runway.example.app";
+    await post("root", "/domains/add", [["zone_id", "z1"], ["roles", "dashboard"]]);
+    await post("root", "/domains/tunnel");
+    expect(await (await get("/domains")).text()).toContain("Not synced since this server started.");
+    await post("root", "/domains/sync");
+    expect(await (await get("/domains")).text()).toMatch(/\d{4}-\d\d-\d\d \d\d:\d\d UTC, no errors\./);
   });
 });
