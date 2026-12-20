@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import { app } from "../app.js";
 import { db, migrate } from "../db/index.js";
-import { createSession } from "../db/sessions.js";
+import { createSession, sessionKey } from "../db/sessions.js";
 import { clearTotp, commitTotp, createUser, setTotpPending, setUserEmail, type User } from "../db/users.js";
 import { setSetting, deleteSetting } from "../db/settings.js";
 import { createUserToken } from "../db/user-tokens.js";
@@ -320,7 +320,7 @@ describe("SSO counts as 2FA", () => {
     const r = await ssoLogin("sam@corp.example");
     expect(loc(r)).toBe("/");
     const tok = sessionCookie(r)!;
-    expect(db.prepare("SELECT via_sso v FROM sessions WHERE token=?").get(tok)).toEqual({ v: 1 });
+    expect(db.prepare("SELECT via_sso v FROM sessions WHERE token=?").get(sessionKey(tok))).toEqual({ v: 1 });
     expect((await get("/", tok)).status).toBe(200);
     // same person, password session: held
     expect(loc(await get("/", sess("sam")))).toBe(REQUIRED);
@@ -443,7 +443,7 @@ describe("app sign-ins (forward auth)", () => {
     setUserEmail(U.sam!.id, "sam@corp.example");
     db.prepare("INSERT OR IGNORE INTO app_allowed_emails (app_id, email) VALUES (?, ?)").run(a.id, "sam@corp.example");
     const parent = sess("sam");
-    const raw = createSsoSession({ host: "fwd.apps.example.com", appId: a.id, userId: U.sam!.id, parentToken: parent });
+    const raw = createSsoSession({ host: "fwd.apps.example.com", appId: a.id, userId: U.sam!.id, parentToken: sessionKey(parent) });
     const verify = () =>
       app.request("/auth/verify", {
         headers: {

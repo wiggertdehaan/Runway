@@ -43,7 +43,7 @@ and environment of apps, the database, the TLS certificates and the build cache.
   constant time. An unknown username still runs through the hash, so response time does
   not reveal whether an account exists.
 - Environment variable values are not in the page: the page lists the names and fetches a value only when someone clicks Show (admin or the app's owner, audited by key name). Usernames are letters, digits, dot, underscore and hyphen.
-- Sessions are random 32-byte tokens stored in SQLite with a 30-day lifetime. The
+- Sessions are random 32-byte tokens with a 30-day lifetime. SQLite holds only their SHA-256, so a copy of the database or a backup contains no cookie that can be put in a browser (the app sign-ins that hang off a session use the same key). Sessions from before this were converted in place at the upgrade; nobody was signed out. The
   cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, and over HTTPS it is **host-only**
   with the `__Host-` prefix, so no subdomain can set or read it. Deployed apps never
   receive it. Apps behind SSO get their own cookie per host, see

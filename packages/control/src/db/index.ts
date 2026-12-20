@@ -1,6 +1,7 @@
 import { ensureEventsTables } from "./events-schema.js";
 import { ensureHostTables } from "../host/schema.js";
 import { ensureCloudflareTables } from "../cloudflare/schema.js";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { ensureUniqueDomainIndexes } from "./domain-index.js";
@@ -681,5 +682,31 @@ export function migrate() {
       db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  // Session cookies are stored as their SHA-256 (db/sessions.ts sessionKey). Rows written before that hold the
+  // cookie value itself (43 characters; a key is 64): turn them into keys, together with the app sign-ins that
+  // point at them, so nobody is signed out. Safe to repeat: a row that is already a key is left alone.
+  hashStoredSessionTokens();
+}
+
+function hashStoredSessionTokens(): void {
+  const raw = db.prepare(`SELECT token FROM sessions WHERE length(token) != 64`).all() as Array<{ token: string }>;
+  if (raw.length === 0) return;
+  db.exec("BEGIN");
+  try {
+    const upSession = db.prepare(`UPDATE sessions SET token = ? WHERE token = ?`);
+    const upSso = db.prepare(`UPDATE sso_sessions SET parent_token = ? WHERE parent_token = ?`);
+    const upTicket = db.prepare(`UPDATE sso_tickets SET parent_token = ? WHERE parent_token = ?`);
+    for (const { token } of raw) {
+      const key = createHash("sha256").update(token).digest("hex");
+      upSession.run(key, token);
+      upSso.run(key, token);
+      upTicket.run(key, token);
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
   }
 }

@@ -6,7 +6,9 @@
  * host swaps the ticket for its own cookie, valid for that host only. Nothing
  * here can be used on the dashboard, and the dashboard cookie never reaches an
  * app. Tokens are random 32 bytes and stored as SHA-256, so a copy of the
- * database does not yield usable cookies.
+ * database does not yield usable cookies. `parent_token` holds the KEY of the dashboard session
+ * (its SHA-256, see db/sessions.ts sessionKey), never the cookie value: callers hand in the raw
+ * dashboard cookie (createSsoTicket, deleteSsoForSession) and get the key back from redeemSsoTicket.
  *
  * Both tables hang off the dashboard session they came from: when it is
  * signed out, expired or the user is deleted, the app sign-ins go with it.
@@ -43,7 +45,7 @@ export function createSsoTicket(input: {
   db.prepare(
     `INSERT INTO sso_tickets (hash, host, app_id, user_id, parent_token, expires_at)
      VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(hashToken(raw), input.host, input.appId, input.userId, input.dashboardToken, now + TICKET_TTL_MS);
+  ).run(hashToken(raw), input.host, input.appId, input.userId, hashToken(input.dashboardToken), now + TICKET_TTL_MS);
   return raw;
 }
 
@@ -77,6 +79,7 @@ export function createSsoSession(input: {
   host: string;
   appId: string;
   userId: string;
+  /** The dashboard session's KEY (what redeemSsoTicket returns), not its cookie value. */
   parentToken: string;
   now?: number;
 }): string {
@@ -107,8 +110,9 @@ export function getSsoSession(
 }
 
 export function deleteSsoForSession(dashboardToken: string): void {
-  db.prepare(`DELETE FROM sso_sessions WHERE parent_token = ?`).run(dashboardToken);
-  db.prepare(`DELETE FROM sso_tickets WHERE parent_token = ?`).run(dashboardToken);
+  const key = hashToken(dashboardToken);
+  db.prepare(`DELETE FROM sso_sessions WHERE parent_token = ?`).run(key);
+  db.prepare(`DELETE FROM sso_tickets WHERE parent_token = ?`).run(key);
 }
 
 export function deleteSsoForUser(userId: string): void {
