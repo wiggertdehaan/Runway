@@ -39,14 +39,17 @@ beforeEach(() => {
 });
 
 function call(method: string, path: string, body?: unknown, extra: Record<string, string> = {}) {
+  const text = body === undefined ? undefined : JSON.stringify(body);
   return app.request(`/api/v1${path}`, {
     method,
     headers: {
       authorization: `Bearer ${owner.key}`,
       "content-type": "application/json",
+      // A real client announces the size of what it sends; the audit only reads bodies that do.
+      ...(text !== undefined ? { "content-length": String(Buffer.byteLength(text)) } : {}),
       ...extra,
     },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: text,
   });
 }
 
@@ -245,5 +248,58 @@ describe("refused attempts are counted, not listed", () => {
       "reason=unknown_token",
     ]);
     expect(JSON.stringify(rows)).not.toContain("rwd_nothere");
+  });
+});
+
+describe("the audit never reads a body it was not told the size of", () => {
+  /** A request body that counts how much of it anybody pulled, and would go on for gigabytes. */
+  function endless() {
+    const state = { pulled: 0 };
+    const chunk = new Uint8Array(64 * 1024).fill(0x20);
+    const body = new ReadableStream<Uint8Array>({
+      pull(ctl) {
+        state.pulled += chunk.length;
+        if (state.pulled > 256 * 1024 * 1024) return ctl.close();
+        ctl.enqueue(chunk);
+      },
+    });
+    return { body, state };
+  }
+
+  it("POST /app/deploy with Content-Type JSON and no Content-Length: refused, and almost nothing was read", async () => {
+    const { body, state } = endless();
+    const r = await app.request("/api/v1/app/deploy", {
+      method: "POST",
+      headers: { authorization: `Bearer ${owner.key}`, "content-type": "application/json" },
+      body,
+      // @ts-expect-error node needs duplex for a stream body
+      duplex: "half",
+    });
+    expect([400, 409, 413, 415]).toContain(r.status); // 409: the test app is not configured; the audit ran first either way
+    // a few chunks the transport itself buffered, never the stream: nowhere near a gigabyte
+    expect(state.pulled).toBeLessThan(8 * 1024 * 1024);
+  });
+
+  it("another route with an endless body and no Content-Length is cut off by the global limit, not read by the audit", async () => {
+    const { body, state } = endless();
+    const r = await app.request("/api/v1/app/env", {
+      method: "PUT",
+      headers: { authorization: `Bearer ${owner.key}`, "content-type": "application/json" },
+      body,
+      // @ts-expect-error node needs duplex for a stream body
+      duplex: "half",
+    });
+    expect([400, 413]).toContain(r.status);
+    expect(state.pulled).toBeLessThan(8 * 1024 * 1024);
+  });
+
+  it("a small announced body is still described by its field names, a big announced one is not parsed", async () => {
+    await call("PUT", "/app/env", { env: { A_NAME: "v" } });
+    const row = db.prepare("SELECT detail FROM audit_log WHERE action LIKE '%env%' OR detail LIKE '%A_NAME%' ORDER BY id DESC LIMIT 1").get() as { detail: string } | undefined;
+    expect(row?.detail ?? "").toContain("A_NAME");
+    const big = { env: { BIG: "x".repeat(100 * 1024) } };
+    await call("PUT", "/app/env", big);
+    const last = db.prepare("SELECT detail FROM audit_log ORDER BY id DESC LIMIT 1").get() as { detail: string };
+    expect(last.detail).not.toContain("BIG{");
   });
 });
