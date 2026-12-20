@@ -381,9 +381,13 @@ without knowing why.
 - `deploy/hardening.ts` is the only code that sets capabilities, PID limit,
   swap, log rotation and read-only rootfs for an app container. `runContainer`
   merges its output into the HostConfig and then runs `assertSafeHostConfig`,
-  which refuses Privileged, host namespaces, devices, `Mounts`, host-path
-  binds (the Docker socket is one), CapAdd outside the standard list and
-  `unconfined` security options. Do not add HostConfig fields to
+  which is an ALLOWLIST (`ALLOWED_HOSTCONFIG_KEYS`): a HostConfig key that is not
+  one of the thirteen runContainer/buildHardening set (VolumesFrom, DeviceRequests,
+  Sysctls, CgroupParent, ... included) is refused, and so are Privileged, host
+  namespaces, devices, `Mounts`, host-path binds (the Docker socket is one), CapAdd
+  outside the standard list, any SecurityOpt but `no-new-privileges`, another log
+  driver than json-file. To give app containers a new HostConfig field, add the key
+  there together with a check of its value. Do not add HostConfig fields to
   `runContainer` by hand.
 - Profiles: `standard` (CapDrop ALL + CHOWN, DAC_OVERRIDE, FOWNER, SETGID,
   SETUID, NET_BIND_SERVICE; no-new-privileges; PidsLimit 512; MemorySwap =

@@ -156,6 +156,33 @@ export function buildHardening(input: HardeningInput): HardeningHostConfig {
 const ALLOWED_CAP_ADD = new Set(STANDARD_CAP_ADD);
 
 /**
+ * The HostConfig keys an app container may be created with: exactly the ones
+ * runContainer and buildHardening set, nothing else. An ALLOWlist, because Docker's
+ * HostConfig has dozens of fields that reach the host (VolumesFrom, DeviceRequests,
+ * DeviceCgroupRules, Sysctls, CgroupParent, VolumeDriver, Runtime, ...) and a
+ * denylist is out of date the day Docker adds one. A field that is needed later is
+ * added here on purpose, together with the check of its value.
+ */
+export const ALLOWED_HOSTCONFIG_KEYS: ReadonlySet<string> = new Set([
+  "RestartPolicy",
+  "NetworkMode",
+  "Binds",
+  "Memory",
+  "MemorySwap",
+  "NanoCpus",
+  "PidsLimit",
+  "CapDrop",
+  "CapAdd",
+  "SecurityOpt",
+  "LogConfig",
+  "ReadonlyRootfs",
+  "Tmpfs",
+]);
+
+const ALLOWED_SECURITY_OPT = new Set(["no-new-privileges", "no-new-privileges:true"]);
+const ALLOWED_RESTART = new Set(["no", "unless-stopped", "always", "on-failure"]);
+
+/**
  * Refuse a HostConfig that gives an app container access to the host.
  * Defence in depth on top of the validation done on the way in: whatever
  * ends up in `createContainer` for an app passes through here first.
@@ -165,6 +192,14 @@ export function assertSafeHostConfig(hc: Record<string, unknown>): void {
   const bad = (what: string): never => {
     throw new Error(`Refusing to start an app container: ${what}`);
   };
+
+  // Anything that is not a field we set on purpose is refused, whatever its value.
+  for (const [key, value] of Object.entries(hc)) {
+    if (value === undefined || value === null) continue;
+    if (!ALLOWED_HOSTCONFIG_KEYS.has(key) && key !== "Privileged" && !/^(Pid|Ipc|UTS|Userns|Cgroupns)Mode$/.test(key) && key !== "Devices" && key !== "Mounts") {
+      bad(`HostConfig.${key} is not on the allowlist`);
+    }
+  }
 
   if (hc.Privileged) bad("Privileged is set");
   for (const key of ["PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode"]) {
@@ -191,6 +226,14 @@ export function assertSafeHostConfig(hc: Record<string, unknown>): void {
     if (!ALLOWED_CAP_ADD.has(String(cap).toUpperCase())) bad(`capability ${cap} is not allowed`);
   }
   for (const opt of (hc.SecurityOpt as string[] | undefined) ?? []) {
-    if (/unconfined|systempaths/i.test(String(opt))) bad(`security option ${opt} is not allowed`);
+    // seccomp=unconfined, apparmor=unconfined, label=disable, systempaths=unconfined, ...: only no-new-privileges.
+    if (!ALLOWED_SECURITY_OPT.has(String(opt).toLowerCase())) bad(`security option ${opt} is not allowed`);
+  }
+  const restart = (hc.RestartPolicy as { Name?: string } | undefined)?.Name;
+  if (restart !== undefined && !ALLOWED_RESTART.has(String(restart))) bad(`restart policy ${restart} is not allowed`);
+  const log = hc.LogConfig as { Type?: string } | undefined;
+  if (log && log.Type !== "json-file") bad(`log driver ${log.Type} is not allowed`);
+  for (const mount of Object.keys((hc.Tmpfs as Record<string, string> | undefined) ?? {})) {
+    if (!mount.startsWith("/") || mount.includes("..")) bad(`tmpfs target ${mount} is not allowed`);
   }
 }

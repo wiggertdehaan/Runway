@@ -5,6 +5,7 @@ import {
   MAX_PIDS_LIMIT,
   MIN_PIDS_LIMIT,
   STANDARD_CAP_ADD,
+  ALLOWED_HOSTCONFIG_KEYS,
   assertSafeHostConfig,
   buildHardening,
   parseHardeningMode,
@@ -131,6 +132,58 @@ describe("buildHardening", () => {
 
 describe("assertSafeHostConfig", () => {
   const ok = { NetworkMode: "runway-net-x", Binds: ["runway-vol-abc-data:/data"] };
+
+  it.each([
+    ["VolumesFrom (every volume of another container, the Docker socket's included)", { VolumesFrom: ["runway-control"] }],
+    ["DeviceRequests (a GPU or any device through the runtime)", { DeviceRequests: [{ Count: -1, Capabilities: [["gpu"]] }] }],
+    ["DeviceCgroupRules", { DeviceCgroupRules: ["c *:* rwm"] }],
+    ["Sysctls", { Sysctls: { "kernel.core_pattern": "|/x" } }],
+    ["CgroupParent", { CgroupParent: "/" }],
+    ["VolumeDriver", { VolumeDriver: "local-persist" }],
+    ["Runtime", { Runtime: "nvidia" }],
+    ["CgroupnsMode private is fine but an unknown mode field is not", { Cgroup: "host" }],
+    ["Links", { Links: ["runway-control:c"] }],
+    ["ExtraHosts", { ExtraHosts: ["metadata:169.254.169.254"] }],
+    ["Dns", { Dns: ["10.0.0.1"] }],
+    ["PublishAllPorts", { PublishAllPorts: true }],
+    ["PortBindings (a published host port)", { PortBindings: { "3000/tcp": [{ HostPort: "22" }] } }],
+    ["Init", { Init: false }],
+    ["Ulimits", { Ulimits: [{ Name: "nofile", Soft: 1, Hard: 1 }] }],
+    ["MaskedPaths", { MaskedPaths: [] }],
+    ["ReadonlyPaths", { ReadonlyPaths: [] }],
+    ["any field Docker adds next year", { SomethingNew: { x: 1 } }],
+    ["SELinux label=disable", { SecurityOpt: ["label=disable"] }],
+    ["systempaths=unconfined", { SecurityOpt: ["systempaths=unconfined"] }],
+    ["a seccomp profile of our own choosing", { SecurityOpt: ["seccomp=/tmp/profile.json"] }],
+    ["no-new-privileges next to an unconfined option", { SecurityOpt: ["no-new-privileges:true", "apparmor=unconfined"] }],
+    ["a log driver that ships to elsewhere", { LogConfig: { Type: "syslog", Config: {} } }],
+    ["a tmpfs outside the container root", { Tmpfs: { "../x": "rw" } }],
+    ["a restart policy we do not use", { RestartPolicy: { Name: "sometimes" } }],
+  ])("refuses %s", (_name, extra) => {
+    expect(() => assertSafeHostConfig({ ...ok, ...extra })).toThrow(/Refusing to start an app container/);
+  });
+
+  it("accepts every field runContainer and buildHardening set, and nothing outside the allowlist is produced", () => {
+    const full = {
+      RestartPolicy: { Name: "unless-stopped" },
+      NetworkMode: "runway-net-x",
+      Binds: ["runway-vol-abc-data:/data"],
+      Memory: 512 * 1024 * 1024,
+      NanoCpus: 1e9,
+      ...buildHardening({ mode: "standard", readonlyRootfs: true, memoryBytes: 512 * 1024 * 1024, pidsLimit: 512 }),
+    };
+    expect(() => assertSafeHostConfig(full)).not.toThrow();
+    for (const mode of HARDENING_MODES) {
+      for (const key of Object.keys(buildHardening({ mode, readonlyRootfs: true, memoryBytes: 1 }))) {
+        expect(ALLOWED_HOSTCONFIG_KEYS.has(key), key).toBe(true);
+      }
+    }
+    for (const key of Object.keys(full)) expect(ALLOWED_HOSTCONFIG_KEYS.has(key), key).toBe(true);
+  });
+
+  it("ignores a field that is explicitly undefined or null (a spread of an optional value)", () => {
+    expect(() => assertSafeHostConfig({ ...ok, Memory: undefined, NanoCpus: null })).not.toThrow();
+  });
 
   it("accepts a normal app config with a named volume", () => {
     expect(() => assertSafeHostConfig(ok)).not.toThrow();
