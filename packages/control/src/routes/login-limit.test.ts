@@ -72,3 +72,33 @@ describe("one IPv6 range", () => {
     expect(loc(await login("other", "another-good-password", "2001:db8:5:7::1"))).toBe("/");
   });
 });
+
+describe("changing the password asks for the current one, and that is limited too", () => {
+  async function session(username: string) {
+    const { createSession } = await import("../db/sessions.js");
+    const id = (db.prepare("SELECT id FROM users WHERE username = ?").get(username) as { id: string }).id;
+    return createSession(id).token;
+  }
+  const change = (tok: string, current: string, next = "new-password-123") =>
+    app.request("/account/password", {
+      method: "POST",
+      headers: { cookie: `runway_session=${tok}; runway_csrf=${CSRF}`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ _csrf: CSRF, current_password: current, new_password: next, confirm_password: next }).toString(),
+    });
+
+  it("a hijacked session cannot guess the current password without end; the right one is refused while locked", async () => {
+    const tok = await session("other");
+    for (let i = 0; i < 11; i++) expect(loc(await change(tok, `guess-${i}`))).toBe("/account?pw_error=wrong");
+    expect(loc(await change(tok, "another-good-password"))).toBe("/account?pw_error=locked");
+    // signing in with the right password still works: separate counter
+    expect(loc(await login("other", "another-good-password", "203.0.113.90"))).toBe("/");
+  });
+
+  it("a correct current password changes it as before", async () => {
+    const tok = await session("victim");
+    const id = (db.prepare("SELECT id FROM users WHERE username='victim'").get() as { id: string }).id;
+    await setPassword(id, "correct-horse-battery");
+    const r = await change(tok, "correct-horse-battery");
+    expect(loc(r)).toBe("/account?pw_saved=1");
+  });
+});

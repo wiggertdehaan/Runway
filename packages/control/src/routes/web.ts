@@ -4499,6 +4499,7 @@ webRoutes.get("/account", (c) => {
       </p>
       ${pwSaved ? '<p style="color:var(--ok);margin:0 0 0.75rem">Password updated.</p>' : ""}
       ${pwError === "wrong" ? '<div class="error" style="margin-bottom:0.75rem">Current password is incorrect.</div>' : ""}
+      ${pwError === "locked" ? '<div class="error" style="margin-bottom:0.75rem">Too many wrong passwords. Try again later.</div>' : ""}
       ${pwError === "short" ? '<div class="error" style="margin-bottom:0.75rem">New password must be at least 8 characters.</div>' : ""}
       ${pwError === "mismatch" ? '<div class="error" style="margin-bottom:0.75rem">New passwords do not match.</div>' : ""}
       <form method="POST" action="/account/password">
@@ -4827,10 +4828,23 @@ webRoutes.post("/account/password", async (c) => {
   const next = (body["new_password"] as string | undefined) ?? "";
   const confirm = (body["confirm_password"] as string | undefined) ?? "";
 
+  // Checking the current password is a password guess like any other: the same
+  // schedule as signing in (auth/login-limit.ts), under its own counter so a
+  // thief with a stolen session cannot lock the person out of signing in, and
+  // charged before the password is looked at.
+  const pwKey = `pw:${user.username}`;
+  const gate = beginLoginAttempt(pwKey, true);
+  if (!gate.allowed) return c.redirect("/account?pw_error=locked");
   const ok = await verifyPassword(current, user.password_hash);
   if (!ok) {
+    if (gate.lockSeconds > 0) {
+      logAudit(user.id, user.username, "password_check_locked", {
+        detail: `${gate.failures} wrong current passwords in a row; locked for ${waitText(gate.lockSeconds)}`,
+      });
+    }
     return c.redirect("/account?pw_error=wrong");
   }
+  loginSucceeded(pwKey);
   if (next.length < 8) {
     return c.redirect("/account?pw_error=short");
   }
