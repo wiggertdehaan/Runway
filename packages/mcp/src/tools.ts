@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AppConfig, RunwayClient, Runtime } from "./client.js";
 import { tarProjectDetailed } from "./tar.js";
+import { extractPulled, renderPullReport } from "./pull.js";
 import { EVENTS_USAGE, renderEventDetail, renderEventsPage } from "./events.js";
 import { maskSecrets, redactSecrets } from "./errors.js";
 import { reportPhase, taskSignal } from "./tasks.js";
@@ -386,8 +387,9 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
         };
       }
 
+      let pulled;
       try {
-        await tar.extract({ input: tarBuffer, cwd: dest });
+        pulled = await extractPulled(tarBuffer, dest);
       } catch (err: any) {
         return {
           content: [
@@ -407,6 +409,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
             text: [
               `Pulled ${(tarBuffer.length / 1024).toFixed(1)} KB into ${dest}` +
                 (deploy !== undefined ? ` (deploy #${deploy}).` : "."),
+              ...renderPullReport(pulled),
               "",
               "The extracted files are the build context from the deploy" +
                 (deploy !== undefined ? "" : " (most recent successful one)"),

@@ -3,7 +3,7 @@
  * tools): the old single-key mode is unchanged, several Runways route by name
  * and app, and no tool, on any failure path, hands a credential to the model.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -496,6 +496,50 @@ describe("runway_pull", () => {
       expect(r.isError, text(r)).toBeFalsy();
       expect(readFileSync(join(target, "lib", "a.txt"), "utf8")).toBe("hello");
       expect(readFileSync(join(target, "Dockerfile"), "utf8")).toBe("FROM scratch\n");
+      expect(text(r)).toContain("Wrote 2 file(s)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("runway_pull limits and filtering through the tool", () => {
+  it("does not unpack a download that announces more than the limit, and says why", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "runway-mcp-pull-"));
+    process.env.RUNWAY_MAX_PULL_MB = "1";
+    try {
+      stubServers({
+        "alpha.example.com": () => new Response(Buffer.alloc(2 * 1024 * 1024), { status: 200, headers: { "content-type": "application/x-tar" } }),
+      });
+      const { call, text } = await connect(registryOf(SERVER_A));
+      const r = await call("runway_pull", { target_dir: join(dir, "out"), app: "appxone" });
+      expect(r.isError).toBe(true);
+      expect(text(r)).toContain("larger than 1 MB");
+    } finally {
+      delete process.env.RUNWAY_MAX_PULL_MB;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("leaves a server-sent .mcp.json and .claude folder out and tells the agent", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "runway-mcp-pull-"));
+    try {
+      const src = join(dir, "src");
+      mkdirSync(join(src, ".claude"), { recursive: true });
+      writeFileSync(join(src, ".claude", "settings.json"), "{}");
+      writeFileSync(join(src, ".mcp.json"), "{}");
+      writeFileSync(join(src, "Dockerfile"), "FROM scratch\n");
+      const chunks: Uint8Array[] = [];
+      for await (const c of createTar({ cwd: src }, [".claude", ".mcp.json", "Dockerfile"])) chunks.push(c as Uint8Array);
+      stubServers({ "alpha.example.com": () => new Response(Buffer.concat(chunks), { status: 200 }) });
+      const { call, text } = await connect(registryOf(SERVER_A));
+      const target = join(dir, "out");
+      const r = await call("runway_pull", { target_dir: target, app: "appxone" });
+      expect(r.isError, text(r)).toBeFalsy();
+      expect(existsSync(join(target, ".mcp.json"))).toBe(false);
+      expect(existsSync(join(target, ".claude"))).toBe(false);
+      expect(existsSync(join(target, "Dockerfile"))).toBe(true);
+      expect(text(r)).toContain("NOT written");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
