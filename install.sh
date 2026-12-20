@@ -24,7 +24,11 @@ set -euo pipefail
 #                      every reboot (systemd unit). ON for a new installation. On an update
 #                      of an existing one it stays as it was unless you set it. 0 turns it off.
 #   RUNWAY_REPO        Git repository to clone (default: github.com/wiggertdehaan/Runway)
-#   RUNWAY_VERSION     Branch / tag / commit to check out (default: main)
+#   RUNWAY_VERSION     Branch or tag to check out (default: main, a moving target: for a
+#                      server you care about use a release tag)
+#   RUNWAY_COMMIT      The commit (at least 7 hex digits) the checkout must be at. The installer
+#                      stops before it builds anything when it is not, so a tag or branch that was
+#                      moved, or a repository that is not the one you meant, installs nothing.
 #   RUNWAY_DIR         Install directory (default: /opt/runway)
 
 RUNWAY_REPO="${RUNWAY_REPO:-https://github.com/wiggertdehaan/Runway.git}"
@@ -208,6 +212,24 @@ install_runway() {
   fi
 
   cd "$RUNWAY_DIR"
+
+  # What is about to be built and run as root: say which commit it is, and refuse a different one
+  # when the caller said which one they expect.
+  INSTALLED_COMMIT="$(git -C "$RUNWAY_DIR" rev-parse HEAD)"
+  log "Source: $RUNWAY_REPO @ $RUNWAY_VERSION, commit $INSTALLED_COMMIT"
+  if [ -n "${RUNWAY_COMMIT:-}" ]; then
+    case "$RUNWAY_COMMIT" in
+      *[!0-9a-fA-F]*|"") error "RUNWAY_COMMIT must be hexadecimal."; exit 1 ;;
+    esac
+    if [ "${#RUNWAY_COMMIT}" -lt 7 ] || [[ "$INSTALLED_COMMIT" != "$(echo "$RUNWAY_COMMIT" | tr 'A-F' 'a-f')"* ]]; then
+      error "The checkout is at $INSTALLED_COMMIT, not at the commit you expected ($RUNWAY_COMMIT). Nothing was built."
+      exit 1
+    fi
+    log "Commit matches RUNWAY_COMMIT."
+  elif [ "$RUNWAY_VERSION" = "main" ]; then
+    warn "Installing the tip of main, which changes all the time. For a server you care about, install a release tag"
+    warn "and pass RUNWAY_COMMIT=<the commit you reviewed> so the installer can check it."
+  fi
 
   # One-time token that /setup asks for until the first admin account exists,
   # so nobody else can claim a fresh server first. It goes into .env (mode 600)
