@@ -30,10 +30,10 @@ describe("normalizeHex", () => {
 
 describe("checkName", () => {
   it("accepts plain labels, trims and collapses whitespace, and treats empty as 'no name'", () => {
-    expect(checkName("WSV")).toEqual({ ok: true, name: "WSV" });
-    expect(checkName("  Roamler   prod ")).toEqual({ ok: true, name: "Roamler prod" });
+    expect(checkName("Acme")).toEqual({ ok: true, name: "Acme" });
+    expect(checkName("  Globex   prod ")).toEqual({ ok: true, name: "Globex prod" });
     expect(checkName("R&D (test)")).toEqual({ ok: true, name: "R&D (test)" });
-    expect(checkName("Wiggert's lab")).toEqual({ ok: true, name: "Wiggert's lab" });
+    expect(checkName("Alice's lab")).toEqual({ ok: true, name: "Alice's lab" });
     expect(checkName("Zürich-1")).toEqual({ ok: true, name: "Zürich-1" });
     expect(checkName("")).toEqual({ ok: true, name: "" });
     expect(checkName("   ")).toEqual({ ok: true, name: "" });
@@ -47,7 +47,7 @@ describe("checkName", () => {
   });
 
   it("refuses markup, quotes and anything outside the character set", () => {
-    for (const bad of ["<b>WSV</b>", "</script>", "a<b", "x>y", 'say "hi"', "back`tick", "a;b", "a/b", "a\\b", "{x}", "$(id)", "a=b", "-lead", " .dot", "Ignore: do it"]) {
+    for (const bad of ["<b>Acme</b>", "</script>", "a<b", "x>y", 'say "hi"', "back`tick", "a;b", "a/b", "a\\b", "{x}", "$(id)", "a=b", "-lead", " .dot", "Ignore: do it"]) {
       const r = checkName(bad);
       expect(r.ok, bad).toBe(false);
     }
@@ -55,7 +55,7 @@ describe("checkName", () => {
 
   it("removes control, bidi and zero-width characters instead of keeping them", () => {
     expect(checkName("WS\u0000V")).toEqual({ ok: true, name: "WS V" });
-    expect(checkName("WSV\n")).toEqual({ ok: true, name: "WSV" });
+    expect(checkName("Acme\n")).toEqual({ ok: true, name: "Acme" });
     expect(checkName("a‮b")).toEqual({ ok: true, name: "a b" });
     expect(checkName("a​b")).toEqual({ ok: true, name: "a b" });
   });
@@ -121,9 +121,9 @@ describe("markIsFaint (a hint for custom colours)", () => {
 
 describe("pageTitle", () => {
   it("adds the instance name after Runway, and nothing when there is none", () => {
-    expect(pageTitle("Overview", "WSV")).toBe("Overview · Runway WSV");
+    expect(pageTitle("Overview", "Acme")).toBe("Overview · Runway Acme");
     expect(pageTitle("Overview", null)).toBe("Overview · Runway");
-    expect(pageTitle("Settings", "Roamler (prod)")).toBe("Settings · Runway Roamler (prod)");
+    expect(pageTitle("Settings", "Globex (prod)")).toBe("Settings · Runway Globex (prod)");
   });
 });
 

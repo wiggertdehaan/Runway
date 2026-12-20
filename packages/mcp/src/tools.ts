@@ -881,7 +881,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
       "Access is on by default once Cloudflare is on. Making an app PUBLIC (enabled=false) is a deliberate choice that needs an administrator's user token with the admin scope; an app key cannot do it.",
     {
       enabled: z.boolean().optional().describe("true = behind Access, false = public on purpose. Omit to keep."),
-      allowed_email_domains: z.array(z.string()).optional().describe('E-mail domains that may sign in, e.g. ["roamler.com"]. Omit to keep.'),
+      allowed_email_domains: z.array(z.string()).optional().describe('E-mail domains that may sign in, e.g. ["example.com"]. Omit to keep.'),
     },
     async (client, { enabled, allowed_email_domains }) => {
       const r = await client.setAppAccess(enabled, allowed_email_domains);
@@ -902,7 +902,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
     "Add a Cloudflare zone as a managed domain or change its roles, or remove it. Roles: dashboard (the dashboard hostname lives here), apps (app subdomains are made here), own (custom domains of single apps). " +
       "Removing a domain also removes the DNS records Runway made in it. Needs a user token with the admin scope. Run runway_cloudflare_sync afterwards to apply it.",
     {
-      name: z.string().describe("The zone name, e.g. wsvdebreek.app."),
+      name: z.string().describe("The zone name, e.g. example.app."),
       roles: z.array(z.enum(["dashboard", "apps", "own"])).optional().describe("The roles of the domain. Required unless remove is true."),
       remove: z.boolean().optional().describe("true to stop managing this domain."),
     },

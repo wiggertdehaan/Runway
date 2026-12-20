@@ -76,9 +76,9 @@ describe("descriptionFromReadme", () => {
       "",
       "![banner](banner.png)",
       "",
-      "Clears the **item** queue for `Roamler` reviewers, see [docs](https://example.com/d).",
+      "Clears the **item** queue for `Globex` reviewers, see [docs](https://example.com/d).",
     ].join("\n");
-    expect(descriptionFromReadme(md)).toBe("Clears the item queue for Roamler reviewers, see docs.");
+    expect(descriptionFromReadme(md)).toBe("Clears the item queue for Globex reviewers, see docs.");
   });
   it("handles a setext title and CRLF", () => {
     expect(descriptionFromReadme("Title\r\n=====\r\n\r\nWhat it does.\r\n")).toBe("What it does.");

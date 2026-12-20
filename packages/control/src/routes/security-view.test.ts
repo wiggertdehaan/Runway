@@ -18,7 +18,7 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const app = (over: Partial<AtRiskApp> = {}): AtRiskApp => ({
   id: "abc123",
   name: "Shop",
-  owner: "wiggert",
+  owner: "alice",
   state: "grace",
   cves: ["CVE-2026-1"],
   deadline: iso(NOW + 3 * DAY),
@@ -120,11 +120,11 @@ describe("renderSecurityAttention", () => {
   it("offers Rebuild to everybody who sees a row, and the owner name only to an admin", () => {
     const admin = renderSecurityAttention([app()], NOW, true);
     expect(admin).toContain('action="/apps/abc123/rebuild"');
-    expect(admin).toContain("owner wiggert");
+    expect(admin).toContain("owner alice");
     expect(admin).toContain("A rebuild or a new deploy");
     const owner = renderSecurityAttention([app()], NOW, false);
     expect(owner).toContain('action="/apps/abc123/rebuild"');
-    expect(owner).not.toContain("owner wiggert");
+    expect(owner).not.toContain("owner alice");
     expect(owner).toContain("your agent can do the second");
   });
   it("counts offline and pending apps separately and lists offline first", () => {

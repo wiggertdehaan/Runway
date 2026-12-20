@@ -67,7 +67,7 @@ export function renderInstanceCard(identity: InstanceIdentity, error: IdentityEr
               </fieldset>
               <div class="id-row" style="margin-top:1rem">
                 <label class="id-label" for="instance_name">Name</label>
-                <input type="text" id="instance_name" name="instance_name" value="${esc(identity.name ?? "")}" placeholder="e.g. WSV" maxlength="24" autocomplete="off" style="width:14rem" />
+                <input type="text" id="instance_name" name="instance_name" value="${esc(identity.name ?? "")}" placeholder="e.g. Acme" maxlength="24" autocomplete="off" style="width:14rem" />
                 <span class="hint" style="margin:0">Optional, up to 24 characters.</span>
               </div>
               <div class="id-preview" aria-label="Preview">

@@ -741,7 +741,7 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
 - It reaches the page through `layout()` only: the logo square
   (`ui/instance-card.ts` `renderMark`, icon white or near-black by
   `iconColorFor`), the name under "Runway", a 3px colour line on the sidebar,
-  `pageTitle()` ("Overview · Runway WSV"), the favicon link and the login/setup
+  `pageTitle()` ("Overview · Runway Acme"), the favicon link and the login/setup
   heading (`authLayout`). Without a colour the page is the standard look
   (inline favicon, no line, no name).
 - Public, no session: `GET /favicon.svg` (the paper plane in the colour,
@@ -783,7 +783,11 @@ change constraints.
   English.
 - **Never commit personal data.** Domain names, IPs, emails, keys —
   nothing that is specific to the user's own deployment. Use
-  `example.com` / placeholders in docs.
+  `example.com` / `example.org` / `example.app` (RFC 2606) and invented
+  people and teams in code, tests, UI placeholders, docs, commit messages and
+  PR text. No real customer, club or person names, no hostnames or IPs of real
+  servers, no local paths (`repo-hygiene.test.ts` checks the last part).
+  This repository is public.
 - **Commit style.** Imperative subject (< ~70 chars), wrapped body
   explaining *why*, ending with the `Co-Authored-By` trailer. Let
   `git commit` run hooks; do not `--no-verify`.

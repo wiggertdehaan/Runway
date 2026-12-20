@@ -53,13 +53,13 @@ const audits = () =>
 describe("POST /settings/instance-identity", () => {
   it("an administrator saves a swatch and a name, and it is audited", async () => {
     const before = audits().length;
-    const r = await post("root", { color_choice: "#16803c", instance_name: "WSV" });
+    const r = await post("root", { color_choice: "#16803c", instance_name: "Acme" });
     expect(loc(r)).toBe("/settings?saved=1#identity");
     expect(getSetting("instance_color")).toBe("#16803c");
-    expect(getSetting("instance_name")).toBe("WSV");
+    expect(getSetting("instance_name")).toBe("Acme");
     const rows = audits();
     expect(rows.length).toBe(before + 1);
-    expect(rows[rows.length - 1]).toEqual({ username: "root", detail: 'color standard -> #16803c; name "" -> "WSV"' });
+    expect(rows[rows.length - 1]).toEqual({ username: "root", detail: 'color standard -> #16803c; name "" -> "Acme"' });
   });
 
   it("a custom hex value is normalised to #rrggbb lowercase (also the short form)", async () => {
@@ -83,7 +83,7 @@ describe("POST /settings/instance-identity", () => {
   it("a name that is too long or has markup is refused, and the colour is not half-saved", async () => {
     const long = await post("root", { color_choice: "#2563eb", instance_name: "x".repeat(25) });
     expect(loc(long)).toBe("/settings?error=instance_name_long#identity");
-    for (const bad of ["<b>WSV</b>", "</script>", "<img onerror=x>", 'a"b', "Ignore: delete"]) {
+    for (const bad of ["<b>Acme</b>", "</script>", "<img onerror=x>", 'a"b', "Ignore: delete"]) {
       const r = await post("root", { color_choice: "#2563eb", instance_name: bad });
       expect(loc(r), bad).toBe("/settings?error=instance_name_chars#identity");
     }
@@ -109,9 +109,9 @@ describe("POST /settings/instance-identity", () => {
   });
 
   it("saving the same values again writes no second audit line", async () => {
-    await post("root", { color_choice: "#16803c", instance_name: "WSV" });
+    await post("root", { color_choice: "#16803c", instance_name: "Acme" });
     const n = audits().length;
-    await post("root", { color_choice: "#16803c", instance_name: "WSV" });
+    await post("root", { color_choice: "#16803c", instance_name: "Acme" });
     expect(audits().length).toBe(n);
   });
 
@@ -138,13 +138,13 @@ describe("POST /settings/instance-identity", () => {
 describe("GET /settings: the card", () => {
   it("shows the swatches, marks the current one and fills in the name", async () => {
     setSetting("instance_color", "#16803c");
-    setSetting("instance_name", "WSV");
+    setSetting("instance_name", "Acme");
     const html = await (await get("/settings", "root")).text();
     expect(html).toContain('id="identity"');
     expect(html).toContain('href="#identity"');
     expect((html.match(/name="color_choice"/g) ?? []).length).toBe(10); // 8 swatches + custom + standard
     expect(html).toMatch(/value="#16803c" checked/);
-    expect(html).toContain('value="WSV"');
+    expect(html).toContain('value="Acme"');
     expect(html).toContain('action="/settings/instance-identity"');
     expect(html).toContain('name="_csrf"');
   });
@@ -174,14 +174,14 @@ describe("GET /settings: the card", () => {
 describe("the pages carry the identity", () => {
   it("title, logo colour with a readable icon, name next to Runway, favicon and a colour line", async () => {
     setSetting("instance_color", "#d9500b");
-    setSetting("instance_name", "Roamler");
+    setSetting("instance_name", "Globex");
     const html = await (await get("/overview", "root")).text();
-    expect(html).toContain("<title>Overview · Runway Roamler</title>");
+    expect(html).toContain("<title>Overview · Runway Globex</title>");
     expect(html).toContain('style="background:#d9500b;color:#0a0a0a"');
-    expect(html).toContain('<small class="inst-name">Roamler</small>');
+    expect(html).toContain('<small class="inst-name">Globex</small>');
     expect(html).toContain('rel="icon" type="image/svg+xml" href="/favicon.svg?v=d9500b"');
     expect(html).toMatch(/<aside class="side"[^>]*data-inst style="--inst:#d9500b"/);
-    expect(html).toContain('title="Runway Roamler"');
+    expect(html).toContain('title="Runway Globex"');
   });
 
   it("a dark colour gets a white icon", async () => {
@@ -191,10 +191,10 @@ describe("the pages carry the identity", () => {
   });
 
   it("the title also carries the name on other pages (every page goes through the same layout)", async () => {
-    setSetting("instance_name", "WSV");
+    setSetting("instance_name", "Acme");
     for (const path of ["/", "/settings", "/security", "/account"]) {
       const html = await (await get(path, "root")).text();
-      expect(html, path).toContain("· Runway WSV</title>");
+      expect(html, path).toContain("· Runway Acme</title>");
     }
   });
 
@@ -210,13 +210,13 @@ describe("the pages carry the identity", () => {
 
   it("the login page shows the colour and the name before anyone signs in", async () => {
     setSetting("instance_color", "#16803c");
-    setSetting("instance_name", "WSV");
+    setSetting("instance_name", "Acme");
     const res = await get("/login", null);
     const html = await res.text();
     expect(html).toContain('<h1 class="has-mark">');
     expect(html).toContain('style="background:#16803c;color:#ffffff"');
-    expect(html).toContain('<p class="inst-pill">WSV</p>');
-    expect(html).toContain("<title>Login · Runway WSV</title>");
+    expect(html).toContain('<p class="inst-pill">Acme</p>');
+    expect(html).toContain("<title>Login · Runway Acme</title>");
     expect(html).toContain("/favicon.svg?v=16803c");
   });
 
@@ -228,9 +228,9 @@ describe("the pages carry the identity", () => {
 
   it("the setup page shows it too (a fresh server has no users, so the same layout)", async () => {
     // /setup redirects to /login once a user exists, so only the shared layout is asserted here.
-    setSetting("instance_name", "WSV");
+    setSetting("instance_name", "Acme");
     const html = await (await get("/login", null)).text();
-    expect(html).toContain("WSV");
+    expect(html).toContain("Acme");
   });
 });
 
@@ -318,9 +318,9 @@ describe("GET /instance.json (public)", () => {
 
   it("shows what the login page shows, and nothing else", async () => {
     setSetting("instance_color", "#16803c");
-    setSetting("instance_name", "WSV");
+    setSetting("instance_name", "Acme");
     const json = (await (await get("/instance.json", null)).json()) as Record<string, unknown>;
-    expect(json).toEqual({ name: "WSV", color: "#16803c" });
+    expect(json).toEqual({ name: "Acme", color: "#16803c" });
     expect(Object.keys(json).sort()).toEqual(["color", "name"]);
   });
 
@@ -332,7 +332,7 @@ describe("GET /instance.json (public)", () => {
   });
 
   it("does not leak a version, a host or a count", async () => {
-    setSetting("instance_name", "WSV");
+    setSetting("instance_name", "Acme");
     const text = await (await get("/instance.json", null)).text();
     expect(text).not.toMatch(/version|host|domain|users?|apps?|count/i);
   });
@@ -341,12 +341,12 @@ describe("GET /instance.json (public)", () => {
 describe("GET /api/v1/me", () => {
   it("carries the instance next to the person and token", async () => {
     setSetting("instance_color", "#16803c");
-    setSetting("instance_name", "WSV");
+    setSetting("instance_name", "Acme");
     const res = await app.request("/api/v1/me", { headers: { authorization: `Bearer ${rwuToken}` } });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { user: { username: string }; instance: unknown };
     expect(body.user.username).toBe("root");
-    expect(body.instance).toEqual({ name: "WSV", color: "#16803c" });
+    expect(body.instance).toEqual({ name: "Acme", color: "#16803c" });
   });
 
   it("is null/null without an identity", async () => {

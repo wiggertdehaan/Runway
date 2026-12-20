@@ -11,7 +11,7 @@ import { cfAccessGuard, isBypassPath, setJwksFetcher } from "../middleware/cf-ac
 
 beforeAll(() => migrate());
 
-const TEAM = "wsv.cloudflareaccess.com";
+const TEAM = "work.cloudflareaccess.com";
 const AUD = "aud-dashboard";
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const jwk: Jwk = { ...(publicKey.export({ format: "jwk" }) as unknown as Jwk), kid: "k1" };
@@ -22,12 +22,12 @@ function sign(claims: Record<string, unknown>, header: Record<string, unknown> =
   return `${data}.${sig}`;
 }
 const now = Math.floor(Date.now() / 1000);
-const good = { iss: `https://${TEAM}`, aud: [AUD], exp: now + 600, email: "a@wsvdebreek.nl" };
+const good = { iss: `https://${TEAM}`, aud: [AUD], exp: now + 600, email: "a@example.org" };
 const keys = async () => [jwk];
 
 describe("verifyAccessJwt", () => {
   const v = (t: string | undefined, o: Partial<Parameters<typeof verifyAccessJwt>[1]> = {}) => verifyAccessJwt(t, { teamDomain: TEAM, aud: AUD, fetchKeys: keys, ...o });
-  it("accepts a good token", async () => expect(await v(sign(good))).toEqual({ ok: true, email: "a@wsvdebreek.nl" }));
+  it("accepts a good token", async () => expect(await v(sign(good))).toEqual({ ok: true, email: "a@example.org" }));
   it("rejects wrong audience, issuer, expiry, not-yet", async () => {
     expect(await v(sign({ ...good, aud: ["other"] }))).toEqual({ ok: false, reason: "audience" });
     expect(await v(sign({ ...good, iss: "https://evil.cloudflareaccess.com" }))).toEqual({ ok: false, reason: "issuer" });
@@ -77,14 +77,14 @@ describe("cachedJwksFetcher", () => {
 });
 
 describe("Access specs and sync", () => {
-  const policy = { emailDomains: ["wsvdebreek.nl"], allowedIdps: [] };
-  const domains = [{ zoneId: "z1", name: "wsvdebreek.app", roles: ["dashboard" as const] }];
+  const policy = { emailDomains: ["example.org"], allowedIdps: [] };
+  const domains = [{ zoneId: "z1", name: "example.app", roles: ["dashboard" as const] }];
   afterEach(() => db.exec("DELETE FROM cf_access_apps"));
 
   it("dashboard: one allow application, one bypass for the token-guarded paths", () => {
-    const [main, api] = dashboardAccessSpecs("Runway.WSVdebreek.app", policy);
-    expect(main).toMatchObject({ name: "runway: runway.wsvdebreek.app", destinations: ["runway.wsvdebreek.app"], decision: "allow" });
-    expect(api!.destinations).toEqual(["runway.wsvdebreek.app/api/v1", "runway.wsvdebreek.app/mcp", "runway.wsvdebreek.app/llms.txt"]);
+    const [main, api] = dashboardAccessSpecs("Runway.Example.app", policy);
+    expect(main).toMatchObject({ name: "runway: runway.example.app", destinations: ["runway.example.app"], decision: "allow" });
+    expect(api!.destinations).toEqual(["runway.example.app/api/v1", "runway.example.app/mcp", "runway.example.app/llms.txt"]);
     expect(api!.decision).toBe("bypass");
   });
   it("request body: e-mail domains in the allow policy, everyone in the bypass, idps only when set", () => {
@@ -98,34 +98,34 @@ describe("Access specs and sync", () => {
   });
   it("create, then no-op, then update on a change, then delete when unwanted", async () => {
     const api = new FakeCloudflare();
-    const specs = dashboardAccessSpecs("runway.wsvdebreek.app", policy);
+    const specs = dashboardAccessSpecs("runway.example.app", policy);
     expect((await syncAccess(api, specs, domains)).created).toHaveLength(2);
-    expect(getAccessAud(accessName("runway.wsvdebreek.app"))).toMatch(/^aud-/);
+    expect(getAccessAud(accessName("runway.example.app"))).toMatch(/^aud-/);
     api.calls = [];
     const again = await syncAccess(api, specs, domains);
     expect(again).toMatchObject({ created: [], updated: [], deleted: [] });
     expect(api.calls).toEqual(["listAccessApps"]);
-    const changed = dashboardAccessSpecs("runway.wsvdebreek.app", { emailDomains: ["wsvdebreek.nl", "roamler.com"], allowedIdps: [] });
-    expect((await syncAccess(api, changed, domains)).updated).toEqual(["runway: runway.wsvdebreek.app"]);
+    const changed = dashboardAccessSpecs("runway.example.app", { emailDomains: ["example.org", "example.com"], allowedIdps: [] });
+    expect((await syncAccess(api, changed, domains)).updated).toEqual(["runway: runway.example.app"]);
     expect((await syncAccess(api, [], domains)).deleted).toHaveLength(2);
     expect(api.accessApps).toEqual([]);
   });
   it("re-creates an application that vanished in Cloudflare", async () => {
     const api = new FakeCloudflare();
-    const specs = dashboardAccessSpecs("runway.wsvdebreek.app", policy);
+    const specs = dashboardAccessSpecs("runway.example.app", policy);
     await syncAccess(api, specs, domains);
     api.accessApps = [];
     expect((await syncAccess(api, specs, domains)).created).toHaveLength(2);
   });
   it("never deletes another Runway's applications in the same account", async () => {
     const api = new FakeCloudflare();
-    await api.createAccessApp({ name: "runway: runway.roamler.com", destinations: ["runway.roamler.com"], decision: "allow", emailDomains: ["roamler.com"], allowedIdps: [] });
+    await api.createAccessApp({ name: "runway: runway.example.com", destinations: ["runway.example.com"], decision: "allow", emailDomains: ["example.com"], allowedIdps: [] });
     await api.createAccessApp({ name: "Somebody's own app", destinations: ["x.example.com"], decision: "allow", emailDomains: [], allowedIdps: [] });
     const r = await syncAccess(api, [], domains);
     expect(r.deleted).toEqual([]);
     expect(api.accessApps).toHaveLength(2);
-    expect(ownsAccessName("runway: a.wsvdebreek.app (api)", domains)).toBe(true);
-    expect(ownsAccessName("runway: runway.roamler.com", domains)).toBe(false);
+    expect(ownsAccessName("runway: a.example.app (api)", domains)).toBe(true);
+    expect(ownsAccessName("runway: runway.example.com", domains)).toBe(false);
   });
   it("specHash ignores order", () => {
     const a = dashboardAccessSpecs("d.x.app", { emailDomains: ["a.nl", "b.nl"], allowedIdps: [] })[0]!;
@@ -141,9 +141,9 @@ describe("cfAccessGuard on the dashboard host", () => {
   const on = () => {
     setSetting("cf_enabled", "1");
     setSetting("cf_team_domain", TEAM);
-    process.env.DASHBOARD_DOMAIN = "runway.wsvdebreek.app";
+    process.env.DASHBOARD_DOMAIN = "runway.example.app";
     setJwksFetcher(keys);
-    db.prepare(`INSERT OR REPLACE INTO cf_access_apps (name, access_id, aud, spec_hash) VALUES (?, 'i', ?, 'h')`).run("runway: runway.wsvdebreek.app", AUD);
+    db.prepare(`INSERT OR REPLACE INTO cf_access_apps (name, access_id, aud, spec_hash) VALUES (?, 'i', ?, 'h')`).run("runway: runway.example.app", AUD);
   };
   afterEach(() => {
     deleteSetting("cf_enabled");
@@ -153,10 +153,10 @@ describe("cfAccessGuard on the dashboard host", () => {
     delete process.env.RUNWAY_CF_ENFORCE;
     setJwksFetcher(null);
   });
-  const host = { host: "runway.wsvdebreek.app" };
+  const host = { host: "runway.example.app" };
 
   it("Cloudflare off: everything passes, no key lookups", async () => {
-    process.env.DASHBOARD_DOMAIN = "runway.wsvdebreek.app";
+    process.env.DASHBOARD_DOMAIN = "runway.example.app";
     expect((await ask("/login", host)).status).toBe(200);
   });
   it("on: no token or a bad one is 403, a good one passes", async () => {
@@ -168,7 +168,7 @@ describe("cfAccessGuard on the dashboard host", () => {
   });
   it("a forged X-Forwarded-Host or Host trick does not skip the check", async () => {
     on();
-    expect((await ask("/login", { host: "runway.wsvdebreek.app", "x-forwarded-host": "app.other.nl" })).status).toBe(403);
+    expect((await ask("/login", { host: "runway.example.app", "x-forwarded-host": "app.other.nl" })).status).toBe(403);
   });
   it("other hosts (apps, Traefik's own calls) and the token-guarded paths are not affected", async () => {
     on();

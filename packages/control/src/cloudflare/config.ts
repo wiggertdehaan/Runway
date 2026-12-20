@@ -12,7 +12,7 @@ export interface CfConfig {
   accountId: string;
   /** Team domain of Cloudflare Access, e.g. "myteam.cloudflareaccess.com". */
   teamDomain: string;
-  /** E-mail domains allowed through Access, e.g. ["roamler.com"]. */
+  /** E-mail domains allowed through Access, e.g. ["example.com"]. */
   allowedEmailDomains: string[];
   /** Identity providers (ids) offered by Access; empty = every provider enabled in Cloudflare, one-time PIN included. */
   allowedIdps: string[];
@@ -63,7 +63,7 @@ export function cloudflareApiForInstance(): CloudflareApi | null {
 
 const EMAIL_DOMAIN = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/;
 
-/** "@Roamler.com" -> "roamler.com"; null when it is not a plausible domain. */
+/** "@Example.com" -> "example.com"; null when it is not a plausible domain. */
 export function normalizeEmailDomain(input: string): string | null {
   const d = input.trim().toLowerCase().replace(/^@/, "");
   return EMAIL_DOMAIN.test(d) ? d : null;
