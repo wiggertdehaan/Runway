@@ -1,4 +1,6 @@
 import type { Context, Next } from "hono";
+import { normalizeHost } from "../auth/forward-auth.js";
+import { requestHost } from "./internal-routes.js";
 import { accessName, getAccessAud, API_SERVICE_PATHS, DASHBOARD_BYPASS_PATHS, DOCS_PATHS } from "../cloudflare/access.js";
 import { getSetting } from "../db/settings.js";
 import { getCfConfig, isCfEnabled } from "../cloudflare/config.js";
@@ -10,8 +12,13 @@ export function setJwksFetcher(f: JwksFetcher | null): void {
   fetchKeys = f ?? cachedJwksFetcher();
 }
 
+/**
+ * The host a request was addressed to, in the one normal form used for every host check
+ * (lower case, no port, no trailing dot). A guard that compared the raw header was skipped by
+ * `Host: dashboard.example.org.`, which Traefik may still route to the dashboard.
+ */
 export function hostOf(c: Context): string {
-  return (c.req.header("host") ?? "").toLowerCase().replace(/:\d+$/, "");
+  return requestHost(c.req.header("host"), c.req.url);
 }
 
 const underPath = (path: string, p: string) => path === p || path.startsWith(p.endsWith(".txt") ? p : `${p}/`);
@@ -39,7 +46,7 @@ export function isServicePath(path: string): boolean {
  */
 export async function cfAccessGuard(c: Context, next: Next) {
   if (!isCfEnabled() || process.env.RUNWAY_CF_ENFORCE === "0") return next();
-  const dash = process.env.DASHBOARD_DOMAIN?.toLowerCase();
+  const dash = normalizeHost(process.env.DASHBOARD_DOMAIN) || undefined;
   const serviceMode = !!getSetting("cf_api_service_token_id") && getSetting("cf_api_service_applied") === "1";
   if (!dash || hostOf(c) !== dash || isBypassPath(c.req.path, serviceMode)) return next();
   // In service mode the API paths belong to the "(api)" Access application, not the dashboard's.
