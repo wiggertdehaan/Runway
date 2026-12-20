@@ -70,20 +70,14 @@ function dashboardOrigin(): string {
 }
 
 /**
- * Hosts we may send a browser to after login: the dashboard, subdomains of
- * the base domain, and any app's own domain. Everything else is refused.
+ * Where a browser may be sent after a sign-in: a RELATIVE path on the dashboard, nothing else. An app
+ * host is reached through the ticket flow (/sso/start, itself a relative path), never by a link that
+ * says "after login go to https://...": app hosts and custom domains are chosen by people who can
+ * deploy, so "one of our hosts" is not a trustworthy destination (a look-alike page on a custom domain
+ * right after a real Google sign-in).
  */
-function isOurHost(host: string): boolean {
-  const dash = process.env.DASHBOARD_DOMAIN?.toLowerCase();
-  if (dash && host === dash) return true;
-  if (!dash && (host === "localhost" || host === "127.0.0.1")) return true;
-  const base = getSetting("base_domain")?.toLowerCase();
-  if (base && (host === base || host.endsWith(`.${base}`))) return true;
-  return !!getAppByDomain(host);
-}
-
 export function safeReturn(raw: string | undefined | null): string {
-  return safeReturnTo(raw, isOurHost);
+  return safeReturnTo(raw, () => false);
 }
 
 function getProviderConfig(

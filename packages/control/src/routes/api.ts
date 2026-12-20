@@ -66,7 +66,7 @@ import { receiveUpload, UploadTooLargeError } from "../deploy/upload.js";
 import { inspectTarFile, tarLimits, UnsafeTarError } from "../deploy/safe-tar.js";
 import { THRESHOLDS, isValidThreshold, effectiveThreshold, type Threshold } from "../deploy/scan.js";
 import { getDeploy, getLatestDeployWithScan, getLatestDeploys, parseBaseImages } from "../db/deploys.js";
-import { appBasicAuth, buildHtpasswd, writeAppRoute } from "../deploy/gateway.js";
+import { appBasicAuth, appRouteExists, buildHtpasswd, writeAppRoute } from "../deploy/gateway.js";
 import { appUsesAccess } from "../cloudflare/access.js";
 import { getCloudflaredDocker } from "../cloudflare/cloudflared.js";
 import { cloudflareApiForInstance, getCfConfig, isCfEnabled, parseEmailDomains } from "../cloudflare/config.js";
@@ -295,6 +295,21 @@ apiRoutes.post("/app/configure", async (c) => {
   }
   if (skillIds !== null) {
     setAppSkillIds(updated.id, skillIds);
+  }
+
+  // A rename changes the hostname. The route file of the app still holds the OLD one until the next deploy;
+  // meanwhile the old name is free in the database and somebody else may register it, and two route files
+  // would claim the same host (some of that visitor's traffic, passwords included, could reach this app).
+  if (updated.domain && updated.domain !== app.domain && (await appRouteExists(updated.id))) {
+    await writeAppRoute({
+      appId: updated.id,
+      containerName: appContainerName(updated.id),
+      domain: updated.domain,
+      customDomain: updated.custom_domain,
+      port: updated.port,
+      basicAuth: appBasicAuth(updated),
+      ssoEnabled: !!updated.sso_enabled,
+    });
   }
 
   return c.json(toConfigResponse(updated));

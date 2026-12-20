@@ -170,13 +170,16 @@ describe("where you land after login (S17)", () => {
   it("follows a relative path", async () => {
     expect(loc(await callback("google", google("r1@corp.example"), { returnTo: "/apps/x#scan" }))).toBe("/apps/x#scan");
   });
-  it("follows an app on the base domain", async () => {
-    expect(loc(await callback("google", google("r2@corp.example"), { returnTo: "https://shop.apps.example.com/p" }))).toBe("https://shop.apps.example.com/p");
-  });
-  it("follows an app's own custom domain", async () => {
+  it("does NOT follow an absolute address any more, not even an app on the base domain or an app's own domain", async () => {
+    expect(loc(await callback("google", google("r2@corp.example"), { returnTo: "https://shop.apps.example.com/p" }))).toBe("/");
     const a = createApp("sam");
     updateApp(a.id, { custom_domain: "shop.mine.example" } as never);
-    expect(loc(await callback("google", google("r3@corp.example"), { returnTo: "https://shop.mine.example/" }))).toBe("https://shop.mine.example/");
+    expect(loc(await callback("google", google("r3@corp.example"), { returnTo: "https://shop.mine.example/" }))).toBe("/");
+    expect(loc(await callback("google", google("r5@corp.example"), { returnTo: `https://${process.env.DASHBOARD_DOMAIN ?? "localhost:3000"}/x` }))).toBe("/");
+  });
+  it("an app is reached through the sign-in ticket flow, which is a relative path", async () => {
+    const path = "/sso/start?host=shop.apps.example.com&uri=%2F";
+    expect(loc(await callback("google", google("r6@corp.example"), { returnTo: path }))).toBe(path);
   });
   it("drops an outside address, even one planted in the cookie", async () => {
     for (const evil of ["https://evil.example/", "//evil.example", "/\\evil.example", "https://apps.example.com.evil.example/", "javascript:alert(1)"]) {
