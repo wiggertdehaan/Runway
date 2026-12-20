@@ -117,15 +117,17 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \\
 };
 
 llmsRoutes.get("/llms.txt", (c) => {
-  const base =
-    process.env.DASHBOARD_DOMAIN
-      ? `https://${process.env.DASHBOARD_DOMAIN}`
-      : new URL(c.req.url).origin;
+  const configured = !!process.env.DASHBOARD_DOMAIN;
+  const base = configured ? `https://${process.env.DASHBOARD_DOMAIN}` : new URL(c.req.url).origin;
 
   const body = buildInstructions(base);
   return c.text(body, 200, {
     "content-type": "text/markdown; charset=utf-8",
-    "cache-control": "public, max-age=60",
+    // With a configured dashboard domain the text is the same for everybody: cache it.
+    // Without one, the instructions (and the URLs agents will send their keys to) are built
+    // from the Host header, which a visitor chooses: a shared cache must never keep that.
+    "cache-control": configured ? "public, max-age=60" : "no-store",
+    ...(configured ? {} : { vary: "Host, X-Forwarded-Host, X-Forwarded-Proto" }),
   });
 });
 
