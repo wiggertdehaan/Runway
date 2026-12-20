@@ -33,8 +33,30 @@ export const DECAY_MS = 24 * 60 * 60 * 1000;
 /** Do not start rows for unknown names beyond this many rows. */
 export const MAX_ROWS_FOR_UNKNOWN = 20_000;
 
+/**
+ * The key a typed username is counted under. Control characters are removed: that keeps variants of one name
+ * (`alice`, `alice\u0001`) in ONE counter, and it means no typed name can ever equal a key of another scope,
+ * which is built from control characters (see `counterKey`).
+ */
 export function normalizeUsername(raw: string): string {
-  return raw.trim().toLowerCase().slice(0, 64);
+  // eslint-disable-next-line no-control-regex
+  return raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().toLowerCase().slice(0, 64);
+}
+
+/**
+ * Which counter. `login`: the sign-in form (any text typed there, existing account or not). `pw`: the "current
+ * password" check on the Account page, a separate counter so a thief with a stolen session cannot lock the person
+ * out of signing in, and nobody can lock the check by typing a name at the sign-in form (the key used to be
+ * `pw:<name>`, which is just text a person can type as a username).
+ */
+export type LimitScope = "login" | "pw";
+
+/** Prefix of the keys of the `pw` scope: control characters, which `normalizeUsername` always removes. */
+export const PW_SCOPE_PREFIX = "\u0001pw\u0001";
+
+export function counterKey(username: string, scope: LimitScope = "login"): string {
+  const name = normalizeUsername(username);
+  return scope === "pw" && name ? `${PW_SCOPE_PREFIX}${name}` : name;
 }
 
 /** How long to lock after the Nth consecutive failure. Pure. */
@@ -69,8 +91,8 @@ function readRow(name: string): Row | undefined {
  * `exists`: whether the account is real (decides only whether a NEW row may be
  * created when the table is large).
  */
-export function beginLoginAttempt(username: string, exists: boolean, now = Date.now()): LoginBegin {
-  const name = normalizeUsername(username);
+export function beginLoginAttempt(username: string, exists: boolean, now = Date.now(), scope: LimitScope = "login"): LoginBegin {
+  const name = counterKey(username, scope);
   if (!name) return { allowed: true, failures: 0, lockSeconds: 0 };
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -110,12 +132,12 @@ export function beginLoginAttempt(username: string, exists: boolean, now = Date.
 }
 
 /** A correct password (or a reset, or an admin unlock): forget the failures. */
-export function loginSucceeded(username: string): void {
-  db.prepare(`DELETE FROM login_attempts WHERE username = ?`).run(normalizeUsername(username));
+export function loginSucceeded(username: string, scope: LimitScope = "login"): void {
+  db.prepare(`DELETE FROM login_attempts WHERE username = ?`).run(counterKey(username, scope));
 }
 
-export function loginLockRemainingSeconds(username: string, now = Date.now()): number {
-  const row = readRow(normalizeUsername(username));
+export function loginLockRemainingSeconds(username: string, now = Date.now(), scope: LimitScope = "login"): number {
+  const row = readRow(counterKey(username, scope));
   return row && row.locked_until > now ? Math.ceil((row.locked_until - now) / 1000) : 0;
 }
 

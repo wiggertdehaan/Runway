@@ -5026,8 +5026,7 @@ webRoutes.post("/account/password", async (c) => {
   // schedule as signing in (auth/login-limit.ts), under its own counter so a
   // thief with a stolen session cannot lock the person out of signing in, and
   // charged before the password is looked at.
-  const pwKey = `pw:${user.username}`;
-  const gate = beginLoginAttempt(pwKey, true);
+  const gate = beginLoginAttempt(user.username, true, Date.now(), "pw");
   if (!gate.allowed) return c.redirect("/account?pw_error=locked");
   const ok = await verifyPassword(current, user.password_hash);
   if (!ok) {
@@ -5038,7 +5037,7 @@ webRoutes.post("/account/password", async (c) => {
     }
     return c.redirect("/account?pw_error=wrong");
   }
-  loginSucceeded(pwKey);
+  loginSucceeded(user.username, "pw");
   if (next.length < 8) {
     return c.redirect("/account?pw_error=short");
   }

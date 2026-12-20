@@ -4,6 +4,9 @@ import {
   FREE_PASSWORD_ATTEMPTS,
   MAX_ROWS_FOR_UNKNOWN,
   beginLoginAttempt,
+  counterKey,
+  normalizeUsername,
+  PW_SCOPE_PREFIX,
   loginLockRemainingSeconds,
   loginLockSecondsFor,
   loginSucceeded,
@@ -54,5 +57,66 @@ describe("per account", () => {
     expect(db.prepare("SELECT 1 FROM login_attempts WHERE username = 'brand-new-ghost'").get()).toBeUndefined();
     beginLoginAttempt("brand-new-real", true, t0);
     expect(db.prepare("SELECT 1 FROM login_attempts WHERE username = 'brand-new-real'").get()).toBeTruthy();
+  });
+});
+
+describe("the password-check counter is a scope no typed name can reach", () => {
+  const t0 = 1_700_000_000_000;
+
+  it("a typed username never equals a key of the pw scope, whatever is typed", () => {
+    expect(PW_SCOPE_PREFIX).toBe("\u0001pw\u0001");
+    const pwKey = counterKey("alice", "pw");
+    expect(pwKey).toBe("\u0001pw\u0001alice");
+    for (const typed of ["pw:alice", "PW:Alice", " pw:alice ", "\u0001pw\u0001alice", "\u0001pwalice", "pw\u0001alice", "\u0000pw\u0000alice", "alice", "pwalice", "pw alice"]) {
+      expect(counterKey(typed, "login"), JSON.stringify(typed)).not.toBe(pwKey);
+      expect(normalizeUsername(typed)).not.toContain("\u0001");
+    }
+  });
+
+  it("variants of one name with control characters are ONE counter", () => {
+    expect(normalizeUsername("alice\u0001")).toBe("alice");
+    expect(counterKey("Alice\u0000\u0007")).toBe(counterKey("alice"));
+    for (let i = 0; i < 11; i++) beginLoginAttempt(`alice${"\u0001".repeat(i)}`, true, t0 + i);
+    expect(beginLoginAttempt("alice", true, t0 + 100).allowed).toBe(false); // the variants did not buy fresh tries
+  });
+
+  it("failures at the sign-in form for 'pw:alice' do not touch alice's password-check counter", () => {
+    for (let i = 0; i < 20; i++) beginLoginAttempt("pw:alice", false, t0 + i);
+    expect(beginLoginAttempt("pw:alice", false, t0 + 100).allowed).toBe(false); // that typed name is locked, as it should be
+    // ...and alice's own check is untouched
+    for (let i = 0; i < FREE_PASSWORD_ATTEMPTS; i++) expect(beginLoginAttempt("alice", true, t0 + 200 + i, "pw").allowed).toBe(true);
+    expect(loginLockRemainingSeconds("alice", t0 + 300, "pw")).toBe(0);
+  });
+
+  it("the two counters of one account are independent in both directions", () => {
+    for (let i = 0; i < 11; i++) beginLoginAttempt("alice", true, t0 + i, "pw");
+    expect(beginLoginAttempt("alice", true, t0 + 100, "pw").allowed).toBe(false);
+    expect(loginLockRemainingSeconds("alice", t0 + 100, "pw")).toBeGreaterThan(0);
+    // signing in is not affected by a locked password check
+    expect(beginLoginAttempt("alice", true, t0 + 100).allowed).toBe(true);
+    expect(loginLockRemainingSeconds("alice", t0 + 100)).toBe(0);
+    // and the other way round
+    db.exec("DELETE FROM login_attempts");
+    for (let i = 0; i < 11; i++) beginLoginAttempt("bob", true, t0 + i);
+    expect(beginLoginAttempt("bob", true, t0 + 100).allowed).toBe(false);
+    expect(beginLoginAttempt("bob", true, t0 + 100, "pw").allowed).toBe(true);
+  });
+
+  it("success clears only its own scope", () => {
+    for (let i = 0; i < 5; i++) {
+      beginLoginAttempt("alice", true, t0 + i);
+      beginLoginAttempt("alice", true, t0 + i, "pw");
+    }
+    loginSucceeded("alice", "pw");
+    expect(db.prepare("SELECT username FROM login_attempts").all()).toEqual([{ username: "alice" }]);
+    loginSucceeded("alice");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM login_attempts").get()).toEqual({ n: 0 });
+  });
+
+  it("an empty name is not counted in either scope", () => {
+    expect(counterKey("", "pw")).toBe("");
+    expect(counterKey("\u0001\u0002", "pw")).toBe("");
+    expect(beginLoginAttempt("\u0001", true, t0, "pw")).toMatchObject({ allowed: true, failures: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM login_attempts").get()).toEqual({ n: 0 });
   });
 });
