@@ -316,3 +316,13 @@ describe("htmx cannot be turned into an action by injected HTML", () => {
     expect(found.length).toBeGreaterThan(0);
   });
 });
+
+describe("deleting an env var asks first", () => {
+  it("the Delete form carries a confirmation that names the variable, escaped", async () => {
+    setEnvVars(appId, { 'WEIRD"><b>': "v", PLAIN_ONE: "v" });
+    const html = await (await get(`/apps/${appId}`, "olga")).text();
+    expect(html).toContain(`/env/PLAIN_ONE/delete" style="margin:0" data-confirm="Delete PLAIN_ONE? The app loses it at its next deploy; the value cannot be recovered."`);
+    expect(html).not.toContain('data-confirm="Delete WEIRD"><b>');
+    expect(html).not.toMatch(/<[a-z][^>]*\son[a-z]+\s*=/i);
+  });
+});

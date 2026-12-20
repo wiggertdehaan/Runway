@@ -2093,7 +2093,7 @@ webRoutes.get("/apps/:id", async (c) => {
           <button type="button" class="ghost" style="padding:0.15rem 0.4rem;font-size:0.7rem;margin-left:0.25rem" data-toggle-secret data-url="/apps/${encodeURIComponent(app.id)}/env/${encodeURIComponent(key)}/value">Show</button>
         </td>
         <td style="padding:0.5rem 0.75rem">
-          <form method="POST" action="/apps/${encodeURIComponent(app.id)}/env/${encodeURIComponent(key)}/delete" style="margin:0">
+          <form method="POST" action="/apps/${encodeURIComponent(app.id)}/env/${encodeURIComponent(key)}/delete" style="margin:0" data-confirm="Delete ${escapeHtml(key)}? The app loses it at its next deploy; the value cannot be recovered.">
             <button class="danger" type="submit" style="padding:0.25rem 0.5rem;font-size:0.75rem">Delete</button>
           </form>
         </td>
