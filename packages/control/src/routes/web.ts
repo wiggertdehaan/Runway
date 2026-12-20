@@ -117,6 +117,8 @@ import {
   waitText,
 } from "../auth/twofa-limit.js";
 import { verifyPassword } from "../auth/password.js";
+import { beginLoginAttempt, loginSucceeded } from "../auth/login-limit.js";
+import { sourceKey } from "../util/ip-key.js";
 import {
   consumeBackupCode,
   deleteBackupCodes,
@@ -533,18 +535,18 @@ webRoutes.post("/setup", async (c) => {
   // Wrong guesses are counted per address and for the whole server; the answer
   // never says more than "not right", and the token never goes into a URL.
   const ip = getClientIp(c);
-  if (isRateLimited(`setup:${ip}`, SETUP_MAX_PER_IP, SETUP_WINDOW_MS) || isRateLimited("setup:all", SETUP_MAX_TOTAL, SETUP_WINDOW_MS)) {
+  if (isRateLimited(`setup:${sourceKey(ip)}`, SETUP_MAX_PER_IP, SETUP_WINDOW_MS) || isRateLimited("setup:all", SETUP_MAX_TOTAL, SETUP_WINDOW_MS)) {
     return c.redirect("/setup?error=wait");
   }
   const body = await c.req.parseBody();
   const expected = currentSetupToken();
   if (!expected || !setupTokenMatches(body["setup_token"] as string | undefined, expected.token)) {
-    recordFailedAttempt(`setup:${ip}`, SETUP_WINDOW_MS);
+    recordFailedAttempt(`setup:${sourceKey(ip)}`, SETUP_WINDOW_MS);
     recordFailedAttempt("setup:all", SETUP_WINDOW_MS);
     console.warn(`Setup attempt with a wrong token from ${ip}`);
     return c.redirect("/setup?error=token");
   }
-  clearAttempts(`setup:${ip}`);
+  clearAttempts(`setup:${sourceKey(ip)}`);
 
   const username = (body["username"] as string | undefined)?.trim();
   const password = body["password"] as string | undefined;
@@ -645,15 +647,29 @@ webRoutes.post("/login", async (c) => {
     return c.redirect("/login?error=1");
   }
 
+  // The account's own limit (auth/login-limit.ts): checked and charged BEFORE
+  // the password is looked at, whatever address the guess comes from.
+  const gate = beginLoginAttempt(username, !!getUserByUsername(username));
+  if (!gate.allowed) {
+    recordFailedAttempt(ip);
+    return c.redirect("/login?locked=1");
+  }
+
   const user = await authenticate(username, password);
   if (!user) {
     recordFailedAttempt(ip);
     logAudit("unknown", username, "login_failed", {
       detail: `IP: ${ip}`,
     });
+    if (gate.lockSeconds > 0) {
+      logAudit("unknown", username, "login_account_locked", {
+        detail: `${gate.failures} wrong passwords in a row; locked for ${waitText(gate.lockSeconds)}`,
+      });
+    }
     return c.redirect("/login?error=1");
   }
 
+  loginSucceeded(user.username);
   clearAttempts(ip);
 
   if (isTotpEnabled(user)) {
@@ -674,7 +690,7 @@ webRoutes.post("/login", async (c) => {
 // password (which clears the login counter) does not wipe it. It is generous
 // on purpose: one office behind one address must not lock itself out. The
 // per-user counter (auth/twofa-limit.ts) is the real brake.
-const TWOFA_IP_SCOPE = (ip: string) => `2fa:${ip}`;
+const TWOFA_IP_SCOPE = (ip: string) => `2fa:${sourceKey(ip)}`;
 const TWOFA_IP_MAX = 30;
 
 /**
