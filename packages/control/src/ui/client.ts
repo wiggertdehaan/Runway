@@ -40,6 +40,19 @@ function filterApps() {
 // The 5s poll replaces every row, which would close an open row menu under the
 // user's cursor. Skip a poll while a menu or the delete dialog is open; the
 // next one after it closes catches up.
+// htmx hardening start
+// htmx is only used for two polls (the app list and a rebuild's progress), both GET. The CSP stops a script
+// that got into a page, but an element with hx-post and hx-trigger="load" needs no script: htmx makes the
+// request by itself, with the page's own cookies. So every htmx request that is not one of those two GETs is
+// cancelled here, whoever wrote the attribute (see also htmx-config in the page head).
+document.addEventListener('htmx:beforeRequest', function(e) {
+  var cfg = e && e.detail && e.detail.requestConfig;
+  var verb = cfg && cfg.verb ? String(cfg.verb).toLowerCase() : '';
+  var path = cfg && cfg.path ? String(cfg.path) : '';
+  var allowed = verb === 'get' && /^\\/(partials\\/[a-z-]+|apps\\/[A-Za-z0-9_-]+\\/rebuild-status)(\\?.*)?$/.test(path);
+  if (!allowed) e.preventDefault();
+});
+// htmx hardening end
 document.addEventListener('htmx:beforeRequest', function(e) {
   var elt = e && e.detail && e.detail.elt;
   if (!elt || elt.id !== 'apps-live') return;

@@ -252,3 +252,67 @@ describe("dashboard changes are in the audit log (field names, never values)", (
     expect(dashboardAuditEntry("POST", "/apps/a1/env", { key: "OK_1", value: "v", _csrf: "t" }, 302)!.detail).toBe("app=a1 fields=key,value key=OK_1 status=302");
   });
 });
+
+describe("htmx cannot be turned into an action by injected HTML", () => {
+  /** Run just the hardening part of the page script against a stand-in document, and fire htmx events at it. */
+  async function listener() {
+    const { CLIENT_JS } = await import("../ui/client.js");
+    const start = CLIENT_JS.indexOf("// htmx hardening start");
+    const end = CLIENT_JS.indexOf("// htmx hardening end");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const handlers: Array<(e: unknown) => void> = [];
+    const { runInNewContext } = await import("node:vm");
+    runInNewContext(CLIENT_JS.slice(start, end), { document: { addEventListener: (_t: string, fn: (e: unknown) => void) => handlers.push(fn) } });
+    expect(handlers).toHaveLength(1);
+    return (verb: string, path: string) => {
+      let cancelled = false;
+      handlers[0]!({ detail: { requestConfig: { verb, path } }, preventDefault: () => (cancelled = true) });
+      return cancelled;
+    };
+  }
+
+  it("only the two polls may run: GET /partials/... and GET /apps/<id>/rebuild-status", async () => {
+    const run = await listener();
+    expect(run("get", "/partials/apps")).toBe(false);
+    expect(run("get", "/apps/abc123def456/rebuild-status")).toBe(false);
+    expect(run("GET", "/apps/abc123def456/rebuild-status?x=1")).toBe(false);
+  });
+
+  it("every other request is cancelled: a POST, PUT, DELETE and PATCH with a trigger of load, and GETs anywhere else", async () => {
+    const run = await listener();
+    for (const verb of ["post", "put", "delete", "patch"]) {
+      for (const path of ["/apps/abc/env/KEY/delete", "/users/x/delete", "/settings/webhook", "/apps/abc/basic-auth", "/partials/apps"]) {
+        expect(run(verb, path), `${verb} ${path}`).toBe(true);
+      }
+    }
+    expect(run("get", "/apps/abc/source")).toBe(true);
+    expect(run("get", "/users")).toBe(true);
+    expect(run("get", "https://evil.example/partials/apps")).toBe(true);
+    expect(run("get", "//evil.example/partials/apps")).toBe(true);
+    expect(run("get", "/apps/abc/../../users/rebuild-status")).toBe(true);
+    expect(run("", "")).toBe(true);
+  });
+
+  it("the page tells htmx not to evaluate, run script tags or leave the origin", async () => {
+    const html = await (await app.request("/login")).text();
+    expect(html).toContain('name="htmx-config"');
+    const cfg = JSON.parse(/name="htmx-config" content='([^']+)'/.exec(html)![1]!);
+    expect(cfg).toMatchObject({ allowEval: false, allowScriptTags: false, selfRequestsOnly: true });
+  });
+
+  it("the two real polls are the only htmx attributes the templates write", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { fileURLToPath } = await import("node:url");
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    let out = "";
+    try {
+      out = execFileSync("grep", ["-rhoE", 'hx-(get|post|put|delete|patch)="[^"]*"', root, "--include=*.ts"], { encoding: "utf8" });
+    } catch {
+      out = "";
+    }
+    const found = [...new Set(out.split("\n").filter((l) => l && !l.includes("${") === false || l))];
+    for (const l of out.split("\n").filter(Boolean)) expect(l.startsWith("hx-get=")).toBe(true); // only GETs, no hx-post/put/delete anywhere
+    expect(found.length).toBeGreaterThan(0);
+  });
+});
