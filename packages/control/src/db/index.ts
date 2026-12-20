@@ -71,6 +71,18 @@ export function migrate() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS oauth_flows (
+      id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      state TEXT NOT NULL,
+      nonce TEXT NOT NULL,
+      verifier TEXT NOT NULL,
+      return_to TEXT NOT NULL,
+      link_user_id TEXT,
+      session_hash TEXT,
+      expires_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS user_backup_codes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

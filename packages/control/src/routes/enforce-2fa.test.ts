@@ -4,6 +4,7 @@
  * counting on and off, forced enrolment and admin reset. In-memory database.
  */
 import { createHmac } from "node:crypto";
+import { flowCookie } from "./oauth-test-util.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { app } from "../app.js";
@@ -308,7 +309,7 @@ describe("SSO counts as 2FA", () => {
       )
     );
     return app.request("/auth/google/callback?state=S&code=C", {
-      headers: { cookie: "runway_oauth_state=S; runway_oauth_nonce=N; runway_oauth_pkce=V" },
+      headers: { cookie: flowCookie() },
     });
   }
   const sessionCookie = (r: Response) => /runway_session=([^;]+)/.exec(r.headers.get("set-cookie") ?? "")?.[1];

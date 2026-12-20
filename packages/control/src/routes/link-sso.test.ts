@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { flowCookie } from "./oauth-test-util.js";
 import { app } from "../app.js";
 import { db, migrate } from "../db/index.js";
 import { createSession } from "../db/sessions.js";
@@ -55,18 +56,22 @@ function post(path: string, tok: string, body: Record<string, string> = {}) {
 async function startLink(tok: string) {
   const r = await post("/account/link/google", tok);
   const set = r.headers.getSetCookie?.() ?? [];
-  return { r, linkCookie: set.find((c) => c.startsWith("runway_oauth_link=")) };
+  const flowCookieHeader = set.find((c) => c.startsWith("runway_oauth="));
+  const flow = db.prepare("SELECT link_user_id, session_hash FROM oauth_flows ORDER BY rowid DESC LIMIT 1").get() as
+    | { link_user_id: string | null; session_hash: string | null }
+    | undefined;
+  return { r, flowCookieHeader, flow };
 }
 
 /** Finish the flow as the given session, with the link flag set. */
-async function linkCallback(tok: string, claims: Record<string, unknown>, linkUser: string) {
+async function linkCallback(tok: string, claims: Record<string, unknown>, linkUser: string, flowSession: string = tok) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () =>
       new Response(JSON.stringify({ id_token: jwt({ nonce: "N", ...claims }), access_token: "a" }), { status: 200 })
     )
   );
-  const ck = `${cookie(tok)}; runway_oauth_state=S; runway_oauth_nonce=N; runway_oauth_pkce=V; runway_oauth_link=${linkUser}`;
+  const ck = `${cookie(tok)}; ${flowCookie({ linkUserId: linkUser, sessionToken: flowSession })}`;
   return app.request(`/auth/google/callback?state=S&code=C`, { headers: { cookie: ck } });
 }
 const g = (email: string, extra: Record<string, unknown> = {}) => ({ sub: `g-${email}`, email, email_verified: true, ...extra });
@@ -82,9 +87,13 @@ describe("starting the link", () => {
   });
 
   it("sends a signed-in member to the provider with a link flag for their account", async () => {
-    const { r, linkCookie } = await startLink(sam.tok);
+    const { r, flowCookieHeader, flow } = await startLink(sam.tok);
     expect(loc(r)).toContain("accounts.google.com");
-    expect(linkCookie).toContain(`runway_oauth_link=${sam.id}`);
+    // The account to link is stored on the server, not in a cookie the browser can edit.
+    expect(flowCookieHeader).toContain("runway_oauth=");
+    expect(flow?.link_user_id).toBe(sam.id);
+    expect(flow?.session_hash).toBeTruthy();
+    expect(r.headers.getSetCookie().join(";")).not.toContain(sam.id);
   });
 
   it("is a POST: a plain GET cannot start it", async () => {
@@ -122,7 +131,7 @@ describe("the callback in link mode", () => {
       )
     );
     const r = await app.request("/auth/google/callback?state=S&code=C", {
-      headers: { cookie: "runway_oauth_state=S; runway_oauth_nonce=N; runway_oauth_pkce=V" },
+      headers: { cookie: flowCookie() },
     });
     expect(loc(r)).toBe("/");
     expect(audit("login_oauth")[0]?.username).toBe("sam");
@@ -170,6 +179,23 @@ describe("the callback in link mode", () => {
     expect(getUser(adminId)!.oauth_sub).toBeNull();
   });
 
+  it("a flow started in another session of the same account does not finish here", async () => {
+    const other = createSession(sam.id).token;
+    const r = await linkCallback(sam.tok, g("sam@corp.example"), sam.id, other);
+    expect(loc(r)).toBe("/account?link_error=session");
+    expect(getUser(sam.id)!.oauth_sub).toBeNull();
+  });
+
+  it("a flow cannot be replayed: the callback uses it up", async () => {
+    const ck = `${cookie(sam.tok)}; ${flowCookie({ linkUserId: sam.id, sessionToken: sam.tok })}`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ id_token: jwt({ nonce: "N", ...g("sam@corp.example") }), access_token: "a" }), { status: 200 }))
+    );
+    expect(loc(await app.request("/auth/google/callback?state=S&code=C", { headers: { cookie: ck } }))).toBe("/account?linked=1");
+    expect(loc(await app.request("/auth/google/callback?state=S&code=C", { headers: { cookie: ck } }))).toContain("error=oauth_state");
+  });
+
   it("without a session at all it links nothing", async () => {
     const r = await linkCallback("no-such-token", g("sam@corp.example"), sam.id);
     expect(loc(r)).toBe("/account?link_error=session");
@@ -178,7 +204,7 @@ describe("the callback in link mode", () => {
   it("rejects a wrong state like a normal login", async () => {
     vi.stubGlobal("fetch", vi.fn());
     const r = await app.request("/auth/google/callback?state=BAD&code=C", {
-      headers: { cookie: `${cookie(sam.tok)}; runway_oauth_state=S; runway_oauth_nonce=N; runway_oauth_pkce=V; runway_oauth_link=${sam.id}` },
+      headers: { cookie: `${cookie(sam.tok)}; ${flowCookie({ linkUserId: sam.id, sessionToken: sam.tok })}` },
     });
     expect(loc(r)).toBe("/account?link_error=state");
   });

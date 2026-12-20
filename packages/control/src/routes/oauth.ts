@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { setCookie, getCookie, deleteCookie } from "hono/cookie";
+import { setCookie, getCookie } from "hono/cookie";
 import {
   GOOGLE,
   MICROSOFT,
@@ -33,9 +33,13 @@ import { getPolicy } from "../db/twofa-policy.js";
 import { sessionCompliant, ssoNeedsTotpStep } from "../auth/twofa-policy.js";
 import { createSsoTicket, redeemSsoTicket, createSsoSession, getSsoSession } from "../db/sso-sessions.js";
 import { getUser } from "../db/users.js";
+import { createOAuthFlow, takeOAuthFlow, hashSessionToken } from "../db/oauth-flows.js";
 import {
   LOGIN_RETURN_COOKIE,
   PREAUTH_COOKIE,
+  deleteHostCookie,
+  readHostCookie,
+  setHostCookie,
   readSessionToken,
   setSessionCookie,
   ssoCookieName,
@@ -55,12 +59,10 @@ import {
 
 export const oauthRoutes = new Hono();
 
-const STATE_COOKIE = "runway_oauth_state";
-const NONCE_COOKIE = "runway_oauth_nonce";
-const PKCE_COOKIE = "runway_oauth_pkce";
-const RETURN_COOKIE = "runway_oauth_return";
-// Set only by the signed-in "Link" button: the id of the account to link to.
-const LINK_COOKIE = "runway_oauth_link";
+// The only OAuth cookie: a random id of a server-side flow (state, nonce, PKCE
+// verifier, return path, account to link). `__Host-` over HTTPS, so a sibling
+// subdomain cannot plant it; see db/oauth-flows.ts.
+export const FLOW_COOKIE = "runway_oauth";
 
 function dashboardOrigin(): string {
   const domain = process.env.DASHBOARD_DOMAIN;
@@ -84,13 +86,6 @@ export function safeReturn(raw: string | undefined | null): string {
   return safeReturnTo(raw, isOurHost);
 }
 
-function isSecureRequest(c: { req: { header: (name: string) => string | undefined } }): boolean {
-  return (
-    c.req.header("x-forwarded-proto") === "https" ||
-    dashboardOrigin().startsWith("https")
-  );
-}
-
 function getProviderConfig(
   provider: OAuthProvider
 ): { clientId: string; clientSecret: string } | null {
@@ -107,7 +102,7 @@ function callbackUrl(provider: OAuthProvider): string {
 
 // ── OAuth start ─────────────────────────────────────────
 
-function beginAuth(c: any, provider: OAuthProvider, returnTo: string, linkUserId?: string) {
+function beginAuth(c: any, provider: OAuthProvider, returnTo: string, link?: { userId: string; sessionToken: string }) {
   const config = getProviderConfig(provider);
   if (!config) {
     return c.text(`${provider.name} OAuth is not configured`, 500);
@@ -117,21 +112,18 @@ function beginAuth(c: any, provider: OAuthProvider, returnTo: string, linkUserId
   const nonce = generateNonce();
   const pkce = generatePkcePair();
 
-  const transientCookie = {
-    httpOnly: true,
-    sameSite: "Lax" as const,
-    path: "/",
-    maxAge: 300,
-    secure: isSecureRequest(c),
-  };
-
-  setCookie(c, STATE_COOKIE, state, transientCookie);
-  setCookie(c, NONCE_COOKIE, nonce, transientCookie);
-  setCookie(c, PKCE_COOKIE, pkce.verifier, transientCookie);
-  setCookie(c, RETURN_COOKIE, returnTo, transientCookie);
-  // A plain sign-in must never inherit a link flag from an abandoned attempt.
-  if (linkUserId) setCookie(c, LINK_COOKIE, linkUserId, transientCookie);
-  else deleteCookie(c, LINK_COOKIE, { path: "/" });
+  const flowId = createOAuthFlow({
+    provider: provider.name,
+    state,
+    nonce,
+    verifier: pkce.verifier,
+    returnTo,
+    // The account to link comes from the session that pressed "Link", never
+    // from anything the browser sends back later.
+    linkUserId: link?.userId ?? null,
+    sessionToken: link?.sessionToken ?? null,
+  });
+  setHostCookie(c, FLOW_COOKIE, flowId, 300);
 
   const url = buildAuthUrl(provider, config.clientId, callbackUrl(provider), {
     state,
@@ -171,27 +163,22 @@ function callbackHandler(provider: OAuthProvider) {
       return c.text(`${provider.name} OAuth is not configured`, 500);
     }
 
-    // Pull and clear all transient cookies up front — we never want
-    // to leak them past this callback, even on an error path.
+    // Take the flow (single use) and clear its cookie up front: neither may
+    // outlive this callback, even on an error path.
     const stateParam = c.req.query("state");
-    const stateCookie = getCookie(c, STATE_COOKIE);
-    const nonceCookie = getCookie(c, NONCE_COOKIE);
-    const pkceCookie = getCookie(c, PKCE_COOKIE);
-    const linkCookie = getCookie(c, LINK_COOKIE);
-    deleteCookie(c, LINK_COOKIE, { path: "/" });
-    deleteCookie(c, STATE_COOKIE, { path: "/" });
-    deleteCookie(c, NONCE_COOKIE, { path: "/" });
-    deleteCookie(c, PKCE_COOKIE, { path: "/" });
+    const flow = takeOAuthFlow(readHostCookie(c, FLOW_COOKIE));
+    deleteHostCookie(c, FLOW_COOKIE);
 
-    // Linking comes from the signed-in Account page and ends back there.
-    const linking = linkCookie !== undefined;
+    // Linking comes from the signed-in Account page and ends back there. It
+    // is decided by what the server stored when the flow started.
+    const linking = !!flow?.linkUserId;
     const fail = (code: string, linkCode: string) =>
       c.redirect(linking ? `/account?link_error=${linkCode}` : `/login?error=${code}`);
 
-    if (!stateParam || !safeCookieEquals(stateParam, stateCookie)) {
+    if (!flow || flow.provider !== provider.name) {
       return fail("oauth_state", "state");
     }
-    if (!pkceCookie) {
+    if (!stateParam || !safeCookieEquals(stateParam, flow.state)) {
       return fail("oauth_state", "state");
     }
 
@@ -210,10 +197,10 @@ function callbackHandler(provider: OAuthProvider) {
         config.clientSecret,
         code,
         callbackUrl(provider),
-        pkceCookie
+        flow.verifier
       );
       const claims = decodeIdToken(tokens.id_token);
-      if (!claims.nonce || !safeCookieEquals(claims.nonce, nonceCookie)) {
+      if (!claims.nonce || !safeCookieEquals(claims.nonce, flow.nonce)) {
         return fail("oauth_nonce", "state");
       }
       if (!claims.email) {
@@ -230,8 +217,17 @@ function callbackHandler(provider: OAuthProvider) {
     if (linking) {
       const token = readSessionToken(c);
       const self = token ? getSessionUser(token) : undefined;
-      // The flow must finish in the session that started it.
-      if (!self || self.id !== linkCookie) return c.redirect("/account?link_error=session");
+      // The flow must finish in the very session that started it: same
+      // account AND same session token (not merely the same user).
+      if (
+        !self ||
+        self.id !== flow.linkUserId ||
+        !token ||
+        !flow.sessionHash ||
+        !safeCookieEquals(hashSessionToken(token), flow.sessionHash)
+      ) {
+        return c.redirect("/account?link_error=session");
+      }
       const decision = decideLink({
         provider: provider.name,
         sub,
@@ -251,7 +247,6 @@ function callbackHandler(provider: OAuthProvider) {
         linkOAuthIdentity(self.id, email, provider.name, sub);
         logAudit(self.id, self.username, "oauth_linked", { detail: `provider=${provider.name}` });
       }
-      deleteCookie(c, RETURN_COOKIE, { path: "/" });
       return c.redirect("/account?linked=1");
     }
 
@@ -293,25 +288,17 @@ function callbackHandler(provider: OAuthProvider) {
       if (decision.bindIdentity) bindOAuthIdentity(user.id, provider.name, sub);
     }
 
-    // Validate again: the cookie is ours, but it is the user's to edit.
-    const returnTo = safeReturn(getCookie(c, RETURN_COOKIE));
-    deleteCookie(c, RETURN_COOKIE, { path: "/" });
+    // Validate again, cheap and keeps the rule in one place.
+    const returnTo = safeReturn(flow.returnTo);
 
     // "SSO counts as 2FA" is off and the rule covers this person: SSO is only
     // the first step, the authenticator code follows on the usual 2FA screen.
     if (ssoNeedsTotpStep(getPolicy(), user)) {
       const preauth = createPreauthSession(user.id);
-      const transient = {
-        httpOnly: true,
-        sameSite: "Lax" as const,
-        path: "/",
-        maxAge: 5 * 60,
-        secure: isSecureRequest(c),
-      };
-      setCookie(c, PREAUTH_COOKIE, preauth.token, transient);
+      setHostCookie(c, PREAUTH_COOKIE, preauth.token, 5 * 60);
       // /login/2fa reads the path from its own cookie, which only holds
       // dashboard-relative paths.
-      if (returnTo.startsWith("/")) setCookie(c, LOGIN_RETURN_COOKIE, returnTo, transient);
+      if (returnTo.startsWith("/")) setHostCookie(c, LOGIN_RETURN_COOKIE, returnTo, 5 * 60);
       logAudit(user.id, user.username, "login_oauth_pending_2fa", { detail: `provider=${provider.name}` });
       return c.redirect("/login/2fa");
     }
@@ -351,7 +338,9 @@ oauthRoutes.post("/account/link/:provider", (c) => {
   if (!provider) return c.redirect("/account");
   if (user.oauth_sub) return c.redirect("/account?link_error=already_linked");
   if (!getProviderConfig(provider)) return c.redirect("/account?link_error=exchange");
-  return beginAuth(c, provider, "/account", user.id);
+  const sessionToken = readSessionToken(c);
+  if (!sessionToken) return c.redirect("/login");
+  return beginAuth(c, provider, "/account", { userId: user.id, sessionToken });
 });
 
 oauthRoutes.post("/account/unlink", (c) => {

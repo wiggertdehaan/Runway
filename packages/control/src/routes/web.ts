@@ -184,6 +184,9 @@ import {
 import {
   LOGIN_RETURN_COOKIE,
   PREAUTH_COOKIE,
+  deleteHostCookie,
+  readHostCookie,
+  setHostCookie,
   clearSessionCookie,
   expireLegacySessionCookie,
   readSessionToken,
@@ -317,19 +320,9 @@ function isSecureRequest(c: Context): boolean {
 // Google/Microsoft callback sets them too when a TOTP step follows SSO.
 
 function takeLoginReturn(c: Context): string {
-  const raw = getCookie(c, LOGIN_RETURN_COOKIE);
-  if (raw !== undefined) deleteCookie(c, LOGIN_RETURN_COOKIE, { path: "/", secure: isSecureRequest(c) });
+  const raw = readHostCookie(c, LOGIN_RETURN_COOKIE);
+  if (raw !== undefined) deleteHostCookie(c, LOGIN_RETURN_COOKIE);
   return safeReturnTo(raw, () => false);
-}
-
-function preauthCookieOptions(c: Context) {
-  return {
-    httpOnly: true,
-    sameSite: "Lax" as const,
-    path: "/",
-    maxAge: 5 * 60,
-    secure: isSecureRequest(c),
-  };
 }
 
 // ── Helpers ──────────────────────────────────────────────
@@ -583,13 +576,7 @@ webRoutes.get("/login", (c) => {
   expireLegacySessionCookie(c);
   const wanted = safeReturnTo(c.req.query("return_to"), () => false);
   if (wanted !== "/") {
-    setCookie(c, LOGIN_RETURN_COOKIE, wanted, {
-      httpOnly: true,
-      sameSite: "Lax",
-      path: "/",
-      maxAge: 5 * 60,
-      secure: isSecureRequest(c),
-    });
+    setHostCookie(c, LOGIN_RETURN_COOKIE, wanted, 5 * 60);
   }
   const error = c.req.query("error");
   const locked = c.req.query("locked");
@@ -670,7 +657,7 @@ webRoutes.post("/login", async (c) => {
 
   if (isTotpEnabled(user)) {
     const preauth = createPreauthSession(user.id);
-    setCookie(c, PREAUTH_COOKIE, preauth.token, preauthCookieOptions(c));
+    setHostCookie(c, PREAUTH_COOKIE, preauth.token, 5 * 60);
     return c.redirect("/login/2fa");
   }
 
@@ -736,7 +723,7 @@ async function verifySecondFactor(
 }
 
 webRoutes.get("/login/2fa", (c) => {
-  const token = getCookieValue(c, PREAUTH_COOKIE);
+  const token = readHostCookie(c, PREAUTH_COOKIE);
   if (!token || !getPreauthUserId(token)) return c.redirect("/login");
   const error = c.req.query("error");
   const locked = c.req.query("locked");
@@ -786,11 +773,11 @@ webRoutes.post("/login/2fa", async (c) => {
   const ip = getClientIp(c);
   if (isRateLimited(TWOFA_IP_SCOPE(ip), TWOFA_IP_MAX)) return c.redirect("/login/2fa?locked=1");
 
-  const token = getCookieValue(c, PREAUTH_COOKIE);
+  const token = readHostCookie(c, PREAUTH_COOKIE);
   if (!token) return c.redirect("/login");
   const userId = getPreauthUserId(token);
   if (!userId) {
-    deleteCookie(c, PREAUTH_COOKIE, { path: "/" });
+    deleteHostCookie(c, PREAUTH_COOKIE);
     return c.redirect("/login");
   }
   const user = getUser(userId);
@@ -808,7 +795,7 @@ webRoutes.post("/login/2fa", async (c) => {
     // reset the per-user counter.
     if (recordPreauthFailure(token) >= MAX_FAILURES_PER_PREAUTH) {
       deletePreauthSession(token);
-      deleteCookie(c, PREAUTH_COOKIE, { path: "/" });
+      deleteHostCookie(c, PREAUTH_COOKIE);
       return c.redirect("/login?locked=1");
     }
     return c.redirect("/login/2fa?error=1");
@@ -817,7 +804,7 @@ webRoutes.post("/login/2fa", async (c) => {
   clearAttempts(TWOFA_IP_SCOPE(ip));
 
   deletePreauthSession(token);
-  deleteCookie(c, PREAUTH_COOKIE, { path: "/" });
+  deleteHostCookie(c, PREAUTH_COOKIE);
 
   const session = createSession(user.id);
   setSessionCookie(c, session.token);
@@ -826,9 +813,9 @@ webRoutes.post("/login/2fa", async (c) => {
 });
 
 webRoutes.post("/login/2fa/cancel", (c) => {
-  const token = getCookieValue(c, PREAUTH_COOKIE);
+  const token = readHostCookie(c, PREAUTH_COOKIE);
   if (token) deletePreauthSession(token);
-  deleteCookie(c, PREAUTH_COOKIE, { path: "/" });
+  deleteHostCookie(c, PREAUTH_COOKIE);
   return c.redirect("/login");
 });
 
@@ -838,15 +825,6 @@ webRoutes.post("/logout", (c) => {
   clearSessionCookie(c);
   return c.redirect("/login");
 });
-
-function getCookieValue(c: Context, name: string): string | undefined {
-  const header = c.req.header("cookie") ?? "";
-  for (const part of header.split(";")) {
-    const [k, ...rest] = part.trim().split("=");
-    if (k === name) return rest.join("=");
-  }
-  return undefined;
-}
 
 // ── Protected routes ─────────────────────────────────────
 
