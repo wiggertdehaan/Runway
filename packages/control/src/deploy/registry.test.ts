@@ -89,4 +89,21 @@ describe("createTagSource", () => {
     await src(nginx);
     expect(urls).toHaveLength(2);
   });
+
+  it("reads a body without Content-Length as a bounded stream: an endless one is cut off, not buffered", async () => {
+    let sent = 0;
+    const chunk = new Uint8Array(1024 * 1024).fill(32); // spaces
+    const fn = (async () => {
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += chunk.length;
+          controller.enqueue(chunk);
+          if (sent > 200 * 1024 * 1024) controller.close(); // would be 200 MB if nobody stopped reading
+        },
+      });
+      return new Response(body, { status: 200 }); // no Content-Length
+    }) as unknown as typeof fetch;
+    await expect(createTagSource({ fetchFn: fn, guard: ok })(nginx)).rejects.toThrow(/too large/);
+    expect(sent).toBeLessThan(20 * 1024 * 1024);
+  });
 });

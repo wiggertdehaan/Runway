@@ -43,7 +43,13 @@ const BLOCKED_FILES = new Set([
   // shell, package-manager and ssh startup files: running them later runs the snapshot's code
   ".zshrc", ".zshenv", ".zprofile", ".bashrc", ".bash_profile", ".profile", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs",
   ".netrc", ".pypirc", ".git-credentials", "authorized_keys", "known_hosts",
+  // git metadata: a plain file named .git ("gitdir: <path>") makes git read the config over THERE; .gitmodules and
+  // .gitattributes name filter/diff drivers and submodule URLs that git runs or fetches on its own
+  ".git", ".gitmodules", ".gitattributes",
 ]);
+
+/** The members git keeps inside a repository folder (a bare repository, or the inside of a `.git`). */
+const GIT_INTERNALS = new Set(["head", "config", "objects", "refs", "hooks", "info", "packed-refs", "description", "shallow", "worktrees", "modules", "commondir", "gitdir", "logs", "branches", "fetch_head", "orig_head", "index"]);
 
 /** Paths below .github that are standing instructions for assistants. */
 const BLOCKED_GITHUB = [/^\.github\/(instructions|prompts|chatmodes)\//, /^\.github\/copilot-instructions\.md$/];
@@ -110,6 +116,8 @@ export interface PullReport {
   written: string[];
   skippedConfig: string[];
   skippedSpecial: string[];
+  /** Git repositories (under any name) and git metadata that were left out. */
+  skippedGit: string[];
   entryCount: number;
 }
 
@@ -137,9 +145,64 @@ export class PullTooLargeError extends Error {
  * (The tar library itself already refuses absolute paths and `..`, and will not
  * write through a symlink in the target.)
  */
+/**
+ * Folders of the archive that are a git repository under a name other than `.git` (a bare repository: HEAD, objects/
+ * and refs/ together, or a `config` with a [core] section). "" is the archive root. Git would follow such a folder
+ * once something points at it and then act on its config (core.fsmonitor, hooksPath, sshCommand, filters).
+ */
+export async function findGitRepoDirs(buffer: Buffer): Promise<Set<string>> {
+  const seen = new Map<string, Set<string>>(); // folder -> names of its direct children (lower case)
+  const coreConfig = new Set<string>();
+  const pending: Array<Promise<void>> = [];
+  await tar.list({
+    input: buffer,
+    onReadEntry: (entry: any) => {
+      const parts = segments(String(entry.path));
+      if (parts.length === 0) return;
+      for (let i = 0; i < parts.length; i++) {
+        const dir = parts.slice(0, i).join("/");
+        const set = seen.get(dir) ?? new Set<string>();
+        set.add(parts[i]!);
+        seen.set(dir, set);
+      }
+      const isFile = entry.type === "File" || entry.type === "OldFile" || entry.type === "ContiguousFile";
+      if (isFile && parts[parts.length - 1] === "config" && Number(entry.size) <= 64 * 1024) {
+        const dir = parts.slice(0, -1).join("/");
+        pending.push(
+          Promise.resolve(entry.text())
+            .then((t: string) => {
+              if (/^\s*\[\s*core\s*\]/im.test(t)) coreConfig.add(dir);
+            })
+            .catch(() => {})
+        );
+      }
+    },
+  });
+  await Promise.all(pending);
+  const repos = new Set<string>(coreConfig);
+  for (const [dir, children] of seen) {
+    if (children.has("head") && children.has("objects") && children.has("refs")) repos.add(dir);
+  }
+  return repos;
+}
+
+/** Is this member inside (or is it the root-level internals of) one of the repository folders? */
+function inGitRepo(parts: string[], repos: Set<string>): string | null {
+  for (const repo of repos) {
+    if (repo === "") {
+      if (parts.length > 0 && GIT_INTERNALS.has(parts[0]!)) return "(archive root)";
+      continue;
+    }
+    const rp = repo.split("/");
+    if (parts.length >= rp.length && rp.every((seg, i) => parts[i] === seg)) return repo;
+  }
+  return null;
+}
+
 export async function extractPulled(buffer: Buffer, dest: string): Promise<PullReport> {
-  const report: PullReport = { written: [], skippedConfig: [], skippedSpecial: [], entryCount: 0 };
+  const report: PullReport = { written: [], skippedConfig: [], skippedSpecial: [], skippedGit: [], entryCount: 0 };
   if (buffer.length > maxPullBytes()) throw new PullTooLargeError(maxPullBytes());
+  const repos = await findGitRepoDirs(buffer);
   await tar.extract({
     input: buffer,
     cwd: dest,
@@ -147,6 +210,12 @@ export async function extractPulled(buffer: Buffer, dest: string): Promise<PullR
       const type = (entry as { type?: string }).type ?? "File";
       report.entryCount += 1;
       if (report.entryCount > MAX_PULL_ENTRIES) throw new PullTooLargeError(maxPullBytes());
+      const repo = inGitRepo(segments(path), repos);
+      if (repo !== null) {
+        const label = repo === "" || repo === "(archive root)" ? "(git repository at the archive root)" : repo;
+        if (!report.skippedGit.includes(label)) report.skippedGit.push(label);
+        return false;
+      }
       const reason = pullBlockReason(path, type);
       if (reason === "agent-or-editor-config") {
         report.skippedConfig.push(path.replace(/^\.\//, ""));
@@ -180,6 +249,12 @@ export function renderPullReport(report: PullReport): string[] {
       `NOT written (editor/agent configuration that would run on its own once the folder is opened): ` +
         `${names(report.skippedConfig, 10)}${report.skippedConfig.length > 10 ? ` ... (${report.skippedConfig.length - 10} more)` : ""}. ` +
         `Look at them in the Runway dashboard if you need them.`
+    );
+  }
+  if (report.skippedGit.length > 0) {
+    lines.push(
+      `NOT written (a git repository or git metadata: git would act on its config, hooks and filters): ` +
+        `${names(report.skippedGit, 10)}${report.skippedGit.length > 10 ? " ..." : ""}. Run git init yourself if you want a repository.`
     );
   }
   if (report.skippedSpecial.length > 0) {

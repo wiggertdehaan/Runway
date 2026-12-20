@@ -100,13 +100,32 @@ interface GitHubEntry {
   download_url: string | null;
 }
 
-async function ghJson(url: string): Promise<unknown> {
+/**
+ * Path segments of a repo path. `.` and `..` (also written %2e, %2E, or with a backslash) are refused: `fetch`
+ * normalises them away, so `contents/../../../<other>/<repo>/...` would land in a DIFFERENT repo and be stored as
+ * if it came from the trusted publisher.
+ */
+export function isSafeRepoPath(path: string): boolean {
+  if (path === "") return true;
+  let decoded = path;
+  try {
+    for (let i = 0; i < 3 && /%/.test(decoded); i++) decoded = decodeURIComponent(decoded);
+  } catch {
+    return false;
+  }
+  if (/[\\\u0000-\u001f]/.test(decoded) || /%/.test(decoded)) return false;
+  return decoded.split("/").every((seg) => seg !== "." && seg !== ".." && seg !== "");
+}
+
+async function ghJson(url: string, expectedPrefix: string): Promise<unknown> {
   const res = await fetch(url, {
     headers: {
       Accept: "application/vnd.github+json",
       "User-Agent": "runway-skills-importer",
     },
   });
+  // Whatever the URL looked like, the answer must come from under this repo.
+  if (res.url && !res.url.startsWith(expectedPrefix)) throw new Error("GitHub answered from outside the requested repository");
   if (res.status === 404) throw new Error(`GitHub 404: ${url}`);
   if (res.status === 403) throw new Error(`GitHub rate-limited or forbidden`);
   if (!res.ok) throw new Error(`GitHub responded ${res.status}`);
@@ -129,9 +148,15 @@ export async function fetchSkillBundle(
   let totalBytes = 0;
   const rootPrefix = src.path ? src.path + "/" : "";
 
+  const repoPrefix = `https://api.github.com/repos/${src.owner}/${src.repo}/contents/`;
+  const segmentOk = (v: string) => /^[A-Za-z0-9._-]+$/.test(v) && v !== "." && v !== "..";
+  if (!segmentOk(src.owner) || !segmentOk(src.repo)) throw new Error("invalid repository name");
+  if (!isSafeRepoPath(src.path)) throw new Error("the path must not contain . or .. segments");
+
   async function walk(currentPath: string): Promise<void> {
-    const url = `https://api.github.com/repos/${src.owner}/${src.repo}/contents/${currentPath}?ref=${encodeURIComponent(src.ref)}`;
-    const body = await ghJson(url);
+    if (!isSafeRepoPath(currentPath)) throw new Error("the path must not contain . or .. segments");
+    const url = `${repoPrefix}${currentPath}?ref=${encodeURIComponent(src.ref)}`;
+    const body = await ghJson(url, repoPrefix);
     if (!Array.isArray(body)) {
       throw new Error(`expected directory at ${currentPath || "/"}`);
     }
