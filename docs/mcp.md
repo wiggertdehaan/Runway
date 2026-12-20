@@ -37,7 +37,7 @@ dashboard.
 
 | Scope | Lets the agent |
 |---|---|
-| `read` | list apps, read status, logs, scans and events |
+| `read` | list apps, read status, logs, scans and events (not env values or the source download) |
 | `deploy` | everything above, plus deploy, rebuild, rescan, configure, env, domain |
 | `admin` | administrator actions |
 
@@ -248,3 +248,18 @@ the name shows next to "Runway", in the page title and on the login page, so you
 see which server you are on, also before signing in. `runway_list_runways` shows
 both as `instance`. It is a label: nothing is routed or decided on it. The public
 `/instance.json` contains exactly those two fields.
+
+## What the tools will and will not do on your machine
+
+- **Deploy** never uploads credentials: `.mcp.json`, `.env` files (except
+  `.env.example`), `.npmrc`, `*.pem`, private keys (`id_*`) and the `.claude`, `.ssh` and
+  `.aws` folders stay home, even if no ignore file mentions them. The answer lists what
+  was left out; give the app its secrets with `runway_set_env`. The home folder and
+  folders that contain it are refused as `project_root`.
+- **Pull** does not write editor or agent configuration (`.claude`, `.mcp.json`,
+  `.vscode`, `.devcontainer`, `.envrc`, git hooks, ...), links or special files, caps the
+  download (`RUNWAY_MAX_PULL_MB`, default 200) and lists what it wrote and skipped.
+- **Logs, build output, error bodies and app descriptions** reach the agent inside an
+  `<untrusted_text>` block with hidden characters removed: they are data to read, not
+  instructions to follow.
+

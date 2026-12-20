@@ -779,6 +779,23 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
   covers them and "SSO counts" is on. Setting another account's sign-in address
   (`POST /users/:id/email`) needs the acting admin's own 2FA code.
 
+### What the MCP client hands the model, and what it writes to disk (security series B)
+- A `read` token cannot read env values or the source download: `SENSITIVE_READS`
+  in `util/token-scopes.ts` (`GET /app/env`, `GET /app/source`) need `deploy`. A new
+  route that returns secrets or code goes in that set (and in `AUDITED_READS`).
+- `packages/mcp/src/tar.ts`: `.mcp.json`, `.npmrc`, `.env*` (not `.env.example`),
+  `*.pem`, extensionless `id_*`, and the folders `.claude`, `.ssh`, `.aws` are never
+  uploaded, whatever an ignore file says (`isSecretPath`); the home folder, `/` and
+  anything containing home are refused as `project_root` (`assertSafeProjectRoot`).
+- `runway_pull` goes through `pull.ts`: editor/agent config (`.claude`, `.cursor`,
+  `.vscode`, `.devcontainer`, `.husky`, `.git`, `.mcp.json`, `.envrc`, ...), links and
+  special files are not written, mode bits are masked, the download is capped
+  (`RUNWAY_MAX_PULL_MB`, 200) and the answer lists what was written and skipped.
+- Free-form text from an app or its build (logs, deploy error/`log_tail`, error bodies,
+  app descriptions, scan titles) goes through `untrusted.ts`: invisible characters out,
+  cut, wrapped in `<untrusted_text>` that the text cannot close. A new tool that returns
+  app output must use `fenceUntrusted` / `cleanDeep`, never `JSON.stringify(raw)`.
+
 ## Migrations
 
 `packages/control/src/db/index.ts` runs `migrate()` on startup. It

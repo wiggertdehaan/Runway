@@ -43,7 +43,7 @@ describe("describeApiError", () => {
     expect(m).not.toContain("zzzzzzzzzz");
   });
   it("caps a long body", () => {
-    expect(describeApiError(500, "x".repeat(5000)).length).toBeLessThan(1100);
+    expect(describeApiError(500, "x".repeat(5000)).length).toBeLessThan(1200);
   });
 });
 

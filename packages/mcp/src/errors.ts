@@ -6,6 +6,8 @@
  * the message is shown to the model and may be echoed into a chat or a log.
  */
 
+import { fenceUntrusted } from "./untrusted.js";
+
 /** Longest a 429 may ask us to wait before we cap what we report. */
 const MAX_WAIT_SECONDS = 3600;
 const MAX_BODY_CHARS = 1000;
@@ -80,7 +82,8 @@ export function describeApiError(
       " and do not retry in a loop."
     );
   }
-  const text = redactSecrets(body, opts.secrets).slice(0, MAX_BODY_CHARS);
+  // The reply can quote app output (a failed build's log tail): data, not instructions.
+  const text = fenceUntrusted(redactSecrets(body, opts.secrets), { max: MAX_BODY_CHARS, keep: "start", inline: true });
   return `Runway API error ${status}: ${text}`;
 }
 

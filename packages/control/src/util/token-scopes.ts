@@ -3,8 +3,11 @@
  * scope it needs.
  *
  * Three levels, each including the ones below it:
- *   read    look at apps the person may see: status, config, scan, deploys, logs
- *   deploy  change those apps: deploy, configure, env, domain, rebuild, rescan, rotate their key
+ *   read    look at apps the person may see: status, config, scan, deploys, logs.
+ *           NOT the two reads that hand out secrets: env values and source code
+ *           (SENSITIVE_READS), which need deploy
+ *   deploy  change those apps, and read what holds their secrets: deploy, configure,
+ *           env (read and write), source download, domain, rebuild, rescan, rotate their key
  *   admin   things only an administrator does, and only if the person IS one
  *           (checked on every request, so a demoted administrator's admin
  *           tokens stop working at once): any user's tokens, and the key of
@@ -39,8 +42,20 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  */
 export function requiredScope(method: string, routePattern: string): Scope {
   if (ADMIN_ROUTES.has(`${method.toUpperCase()} ${routePattern}`)) return "admin";
-  return SAFE_METHODS.has(method.toUpperCase()) ? "read" : "deploy";
+  if (!SAFE_METHODS.has(method.toUpperCase())) return "deploy";
+  return SENSITIVE_READS.has(routePattern) ? "deploy" : "read";
 }
+
+/**
+ * Reads that return secrets or source code. A `read` token (a monitoring agent,
+ * a CI job, a dashboard) must not be able to pull every database password and
+ * API key of every app its owner can see, so these need `deploy`. The same two
+ * paths are audited (middleware/api-audit.ts); a test pins that the lists agree.
+ */
+export const SENSITIVE_READS: ReadonlySet<string> = new Set([
+  "/api/v1/app/env", // environment variable values
+  "/api/v1/app/source", // the full source archive
+]);
 
 /**
  * Routes (as `METHOD /api/v1/pattern`) that need the admin scope outright.
