@@ -56,7 +56,7 @@ export function renderEmptyState(input: EmptyStateInput): string {
     <div class="empty-opt">
       <h3>Optional: connect the skill server</h3>
       <p class="hint">Gives your agent Runway's built-in deploy skills. <a href="/account">Create a developer token on Account</a> and use the command it shows. The shape of it:</p>
-      <div class="cp"><code>${esc(cmd)}</code><button type="button" class="ghost" data-copy="${esc(cmd)}" onclick="copyText(this)">Copy</button></div>
+      <div class="cp"><code>${esc(cmd)}</code><button type="button" class="ghost" data-copy="${esc(cmd)}">Copy</button></div>
     </div>
     <p class="meta">Need more? <a href="https://github.com/wiggertdehaan/Runway#deploying-an-app" target="_blank" rel="noopener noreferrer">Deploy guide</a> &middot; <a href="${esc(input.dashboardDomain ? `https://${input.dashboardDomain}/llms.txt` : "/llms.txt")}" target="_blank" rel="noopener noreferrer">API docs</a></p>
   </div>`;

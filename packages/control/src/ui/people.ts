@@ -132,7 +132,7 @@ function actions(row: PersonRow, ctx: PeopleContext): string {
            <button type="submit" class="ghost">Save email</button>
          </span>
        </form>`;
-  const deleteForm = `<form method="POST" action="/users/${id}/delete" class="inline-form" onsubmit="return confirm('Delete ${escapeHtml(row.username).replace(/'/g, "&#39;")}? Their sign-in stops working. Their apps stay, with no owner: only admins can manage them.')">
+  const deleteForm = `<form method="POST" action="/users/${id}/delete" class="inline-form" data-confirm="Delete ${escapeHtml(row.username)}? Their sign-in stops working. Their apps stay, with no owner: only admins can manage them.">
        <button class="danger" type="submit">Delete</button>
      </form>`;
   return `<div class="person-actions">${unlockForm}${roleForm}${emailForm}${resetForm}${deleteForm}</div>`;
@@ -168,6 +168,8 @@ export function peopleError(code: string | undefined): string {
       ? "Refused: that would leave zero admins. Make another user an admin first."
       : code === "needs_2fa"
         ? "Turn on 2FA on your own account before resetting it for others."
+        : code === "username_invalid"
+          ? "That username is not allowed. Use letters, digits, dot, underscore or hyphen (at most 64)."
         : code === "email_needs_2fa"
           ? "Turn on 2FA on your own account before setting a sign-in address for someone: whoever controls that address can sign in as that person."
         : code === "email_invalid"

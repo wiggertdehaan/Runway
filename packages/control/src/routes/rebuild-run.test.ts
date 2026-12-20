@@ -124,8 +124,11 @@ describe("GET /rebuild: what each button would do", () => {
   });
 
   it("uses no confirm() dialog and keeps 'all' behind an in-page panel", async () => {
-    const html = await page();
+    const full = await page();
+    // The shared page script may use confirm() for other forms; this page must not ask for one.
+    const html = full.replace(/<script>[\s\S]*?<\/script>/g, "");
     expect(html).not.toContain("confirm(");
+    expect(html).not.toContain("data-confirm");
     expect(html).toMatch(/<details class="rr-all/);
     expect(html).not.toMatch(/<details class="rr-all[^>]* open/);
   });

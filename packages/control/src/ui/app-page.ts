@@ -213,7 +213,7 @@ export function renderKevBlock(i: KevBlockInput): string {
     : `This app contains ${cves}, which attackers are using right now (CISA's list of known exploited vulnerabilities). If it is not fixed in time the app is taken offline. Nothing is lost when that happens: data and volumes are kept and it returns once it is fixed.`;
 
   const rebuild = i.canRebuild
-    ? `<form method="POST" action="/apps/${encodeURIComponent(i.app.id)}/rebuild" onsubmit="return confirm('Rebuild this app from source without cache? It can take a few minutes.')"><button type="submit">Rebuild now</button></form>`
+    ? `<form method="POST" action="/apps/${encodeURIComponent(i.app.id)}/rebuild" data-confirm="Rebuild this app from source without cache? It can take a few minutes."><button type="submit">Rebuild now</button></form>`
     : `<p class="meta">${esc(i.rebuildDisabledReason ?? "You cannot rebuild this app.")}</p>`;
   const rescan = i.canRescan
     ? `<form method="POST" action="/apps/${encodeURIComponent(i.app.id)}/rescan" class="kev-rescan"><span class="meta">Already deployed a fix? Check it now instead of waiting for the daily scan.</span> <button type="submit" class="ghost">Rescan now</button></form>`
@@ -233,7 +233,7 @@ export function renderKevBlock(i: KevBlockInput): string {
       <li><strong>Rebuild it.</strong> A rebuild fetches newer base images and, if this app has automatic updates on, newer packages. If the new build is not worse, it goes live.${rebuild}</li>
       <li><strong>Ask your agent to fix it.</strong> Paste this into Claude Code or the agent you use for this app.
         <div class="kev-prompt"><textarea readonly rows="6" aria-label="Prompt for your agent">${esc(prompt)}</textarea>
-        <button type="button" class="ghost" data-copy="${esc(prompt)}" onclick="copyText(this)">Copy prompt</button></div></li>
+        <button type="button" class="ghost" data-copy="${esc(prompt)}">Copy prompt</button></div></li>
       <li><strong>Get more time.</strong> ${more}</li>
     </ol>
     ${rescan}

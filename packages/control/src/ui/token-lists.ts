@@ -128,7 +128,7 @@ export function renderTokenTable(
       const action =
         state === "revoked"
           ? ""
-          : `<form method="POST" action="${escapeHtml(opts.revokeAction(t))}" style="margin:0" onsubmit="return confirm('${escapeHtml(opts.confirmText)}')">
+          : `<form method="POST" action="${escapeHtml(opts.revokeAction(t))}" style="margin:0" data-confirm="${escapeHtml(opts.confirmText)}">
                <button type="submit" class="danger" style="padding:0.25rem 0.6rem;font-size:0.75rem;width:auto">Revoke</button>
              </form>`;
       return `<tr>
