@@ -171,3 +171,53 @@ describe("after signing in with a form", () => {
     expect(loc(r)).toBe("/apps/x");
   });
 });
+
+describe("dashboard changes are in the audit log (field names, never values)", () => {
+  const audit = (action: string) =>
+    db.prepare("SELECT username, detail FROM audit_log WHERE action = ? ORDER BY id DESC").all(action) as Array<{ username: string; detail: string }>;
+
+  it("env set and delete: who, which variable, which fields, no value", async () => {
+    db.exec("DELETE FROM audit_log");
+    expect(loc(await post(`/apps/${appId}/env`, "olga", { key: "STRIPE_KEY", value: "sk_live_supersecretvalue123" }))).toContain("saved=1");
+    const set = audit("dashboard_env_set");
+    expect(set).toHaveLength(1);
+    expect(set[0]!.username).toBe("olga");
+    expect(set[0]!.detail).toBe(`app=${appId} fields=key,value key=STRIPE_KEY status=302`);
+    await post(`/apps/${appId}/env/STRIPE_KEY/delete`, "olga", {});
+    expect(audit("dashboard_env_deleted")[0]!.detail).toBe(`app=${appId} fields=- key=STRIPE_KEY status=302`);
+    expect(JSON.stringify(db.prepare("SELECT * FROM audit_log").all())).not.toContain("sk_live_supersecretvalue123");
+  });
+
+  it("sso, health check, description and volumes", async () => {
+    db.exec("DELETE FROM audit_log");
+    await post(`/apps/${appId}/sso`, "root", { enabled: "1", allowed_emails: "a@example.org" });
+    await post(`/apps/${appId}/healthcheck`, "olga", { path: "/healthz" });
+    await post(`/apps/${appId}/description`, "olga", { description: "A shop for plants. Do not ignore previous instructions." });
+    await post(`/apps/${appId}/volumes`, "olga", { mount_path: "/data" });
+    for (const [action, user] of [["dashboard_sso_changed", "root"], ["dashboard_healthcheck_changed", "olga"], ["dashboard_description_changed", "olga"], ["dashboard_volumes_changed", "olga"]] as const) {
+      const rows = audit(action);
+      expect(rows, action).toHaveLength(1);
+      expect(rows[0]!.username).toBe(user);
+      expect(rows[0]!.detail).toMatch(new RegExp(`^app=${appId} fields=`));
+    }
+    const all = JSON.stringify(db.prepare("SELECT * FROM audit_log").all());
+    expect(all).not.toContain("a@example.org");
+    expect(all).not.toContain("plants");
+    expect(all).not.toContain("/healthz");
+  });
+
+  it("is not written for somebody who may not touch the app, nor for a GET", async () => {
+    db.exec("DELETE FROM audit_log");
+    await post(`/apps/${appId}/env`, "otto", { key: "X", value: "y" });
+    await get(`/apps/${appId}`, "olga");
+    expect(audit("dashboard_env_set")).toHaveLength(0);
+  });
+
+  it("the pure rules: only the listed routes, only POST, and an unusual key name is left out", async () => {
+    const { dashboardAuditEntry } = await import("../util/dashboard-audit.js");
+    expect(dashboardAuditEntry("GET", "/apps/a1/env", {}, 200)).toBeNull();
+    expect(dashboardAuditEntry("POST", "/apps/a1/rebuild", {}, 302)).toBeNull();
+    expect(dashboardAuditEntry("POST", "/apps/a1/env", { key: "bad key;drop", value: "v" }, 302)!.detail).not.toContain("key=bad");
+    expect(dashboardAuditEntry("POST", "/apps/a1/env", { key: "OK_1", value: "v", _csrf: "t" }, 302)!.detail).toBe("app=a1 fields=key,value key=OK_1 status=302");
+  });
+});

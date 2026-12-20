@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { dashboardAuditEntry } from "../util/dashboard-audit.js";
 import { USERNAME_HINT, isValidUsername } from "../util/username.js";
 import { SERVICE_TOKEN_NAME } from "../cloudflare/api.js";
 import { routesChanged } from "../cloudflare/trigger.js";
@@ -890,6 +891,17 @@ webRoutes.use("/apps", requireSession);
 webRoutes.use("/apps/*", requireSession);
 webRoutes.use("/apps/:id", requireAppAccess);
 webRoutes.use("/apps/:id/*", requireAppAccess);
+// Form changes that have no audit line of their own are logged here (field names, never values).
+webRoutes.use("/apps/:id/*", async (c, next) => {
+  const parsed =
+    c.req.method === "POST" && (c.req.header("content-type") ?? "").includes("application/x-www-form-urlencoded")
+      ? ((await c.req.parseBody().catch(() => null)) as Record<string, unknown> | null)
+      : null;
+  await next();
+  const user = c.get("user");
+  const entry = user ? dashboardAuditEntry(c.req.method, c.req.path, parsed, c.res.status) : null;
+  if (entry && user) logAudit(user.id, user.username, entry.action, { detail: entry.detail });
+});
 // An app in the trash can only be restored or removed for good: every other
 // /apps/:id page or action goes back to the list.
 webRoutes.use("/apps/:id", trashGuard);
