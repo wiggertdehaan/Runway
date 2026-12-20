@@ -312,6 +312,8 @@ apiRoutes.post("/app/configure", async (c) => {
       ssoEnabled: !!updated.sso_enabled,
     });
   }
+  // The old names of this app redirect to its current name, which just changed (route file or not).
+  if (updated.domain !== app.domain) await syncOldNames();
 
   return c.json(toConfigResponse(updated));
 });
@@ -804,7 +806,8 @@ apiRoutes.put("/app/old-names", async (c) => {
   if (body.mode !== undefined && body.mode !== "redirect" && body.mode !== "serve") {
     return c.json({ error: 'mode must be "redirect" or "serve"' }, 400);
   }
-  const done = await saveOldName(app, body.host, body.mode === "serve" ? "serve" : "redirect");
+  const actor = c.get("actor");
+  const done = await saveOldName(app, body.host, body.mode === "serve" ? "serve" : "redirect", { admin: actor.kind === "user-token" && actor.role === "admin" });
   if (!done.ok) return c.json({ error: OLD_NAME_MESSAGES[done.error as OldNameError] ?? "Not found", code: done.error }, 400);
   return c.json({ ...oldNamesView(app.id), ...(done.sync.errors.length ? { sync_errors: done.sync.errors } : {}) });
 });

@@ -41,8 +41,13 @@ export function primaryHost(app: Pick<AppForNames, "domain" | "custom_domain">):
   return h ? normalizeHost(h) : null;
 }
 
-/** Validate a new old name for `app` (format, reserved, conflicts, limit). */
-export function validateOldName(raw: string, app: AppForNames): OldNameCheck {
+/**
+ * Validate a new old name for `app` (format, reserved, conflicts, limit). Held to the same reservations as a
+ * custom domain: nothing under the dashboard host, never the base domain itself, and below the base domain only
+ * names an ADMINISTRATOR adds (a member could otherwise park `login.<base>` or `crm.<base>` on any app, with
+ * "serve" make it answer there, or keep a colleague from ever using that name).
+ */
+export function validateOldName(raw: string, app: AppForNames, opts: { admin?: boolean } = {}): OldNameCheck {
   const host = normalizeHost(raw ?? "");
   if (!host || host.length > 253 || !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(host) || !host.includes(".") || host.includes("..")) {
     return { ok: false, error: "format" };
@@ -50,7 +55,8 @@ export function validateOldName(raw: string, app: AppForNames): OldNameCheck {
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.split(".").some((l) => l.length === 0 || l.length > 63)) return { ok: false, error: "format" };
   const dash = normalizeHost(process.env.DASHBOARD_DOMAIN ?? "");
   const base = normalizeHost(getSetting("base_domain") ?? "");
-  if ((dash && host === dash) || (base && host === base)) return { ok: false, error: "reserved" };
+  if ((dash && (host === dash || host.endsWith(`.${dash}`))) || (base && host === base)) return { ok: false, error: "reserved" };
+  if (base && host.endsWith(`.${base}`) && !opts.admin) return { ok: false, error: "reserved" };
   const own = [app.domain, app.custom_domain].filter((x): x is string => !!x).map(normalizeHost);
   if (own.includes(host)) return { ok: false, error: "same_as_current" };
   const taken = db

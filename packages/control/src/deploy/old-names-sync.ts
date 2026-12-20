@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { needsRouteRefresh } from "./gateway-sync.js";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { listApps } from "../db/apps.js";
@@ -95,12 +96,14 @@ export async function syncOldNames(deps: { docker?: RedirectorDocker; acmeEmail?
   // the routes that now differ, silently (no Cloudflare reconcile for this).
   try {
     for (const a of listApps()) {
-      if (!a.domain || !(await appRouteExists(a.id))) continue;
+      // The same rule as every other route refresher: a stopped or quarantined app has a MAINTENANCE route
+      // (deploy/lifecycle.ts, quarantine.ts), which must not be overwritten with the live one.
+      if (!needsRouteRefresh(a) || !(await appRouteExists(a.id))) continue;
       await writeAppRoute(
         {
           appId: a.id,
           containerName: appContainerName(a.id),
-          domain: a.domain,
+          domain: a.domain!, // needsRouteRefresh says there is one
           customDomain: a.custom_domain,
           port: a.port,
           basicAuth: appBasicAuth(a),

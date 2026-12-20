@@ -2425,7 +2425,7 @@ webRoutes.post("/apps/:id/old-names", async (c) => {
   const app = getApp(c.req.param("id"));
   if (!app) return c.redirect("/");
   const body = await c.req.parseBody();
-  const done = await saveOldName(app, String(body["host"] ?? ""), body["serve"] === "1" ? "serve" : "redirect");
+  const done = await saveOldName(app, String(body["host"] ?? ""), body["serve"] === "1" ? "serve" : "redirect", { admin: isAdmin(user) });
   if (!done.ok) return c.redirect(`/apps/${encodeURIComponent(app.id)}?old_name_error=${done.error}#old-names`);
   logAudit(user.id, user.username, "old_name_saved", { detail: `app=${app.id} host=${done.host}${body["serve"] === "1" ? " mode=serve" : ""}` });
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1#old-names`);
