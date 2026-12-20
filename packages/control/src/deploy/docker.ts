@@ -38,6 +38,13 @@ function networkApi(): NetworkDocker {
 
 export interface BuildOptions {
   imageTag: string;
+  /**
+   * Whose build this is (the app id). Becomes BuildKit's cache-mount
+   * namespace so `RUN --mount=type=cache` caches are per app: without it every
+   * app on this daemon shares them, and one deployer could read or poison what
+   * another deployer's build installs from the cache.
+   */
+  cacheNamespace: string;
   dockerfile?: string;
   /**
    * Bypass the BuildKit layer cache entirely (`buildctl --no-cache`).
@@ -114,7 +121,7 @@ export async function buildImageFromTar(
       );
     }
 
-    const log = await runBuildctlViaExec(opts.imageTag, exchangeCtx, exchangeOut, opts.dockerfile, opts.noCache, opts.buildArgs);
+    const log = await runBuildctlViaExec(opts.imageTag, exchangeCtx, exchangeOut, opts.cacheNamespace, opts.dockerfile, opts.noCache, opts.buildArgs);
 
     await loadImage(localOut);
 
@@ -229,11 +236,12 @@ async function runBuildctlViaExec(
   imageTag: string,
   contextDir: string,
   outputPath: string,
+  cacheNamespace: string,
   dockerfile?: string,
   noCache?: boolean,
   buildArgs?: Record<string, string>
 ): Promise<string> {
-  const cmd = buildctlArgs({ imageTag, contextDir, outputPath, dockerfile, noCache, buildArgs });
+  const cmd = buildctlArgs({ imageTag, contextDir, outputPath, cacheNamespace, dockerfile, noCache, buildArgs });
   const container = docker.getContainer(BUILDKIT_CONTAINER);
   const exec = await container.exec({
     Cmd: cmd,
@@ -243,11 +251,22 @@ async function runBuildctlViaExec(
   return runBuildExec(exec);
 }
 
+const CACHE_NS_ARG = "BUILDKIT_CACHE_MOUNT_NS";
+
+/** The namespace string for an app id: lowercase letters, digits, dot, dash, underscore, never empty. */
+export function cacheNamespaceFor(appId: string): string {
+  const safe = appId.toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 64);
+  if (!safe) throw new Error("A build needs an app id for its cache namespace");
+  return `app-${safe}`;
+}
+
 /** Pure: the buildctl argv for one build. Exported for tests. */
 export function buildctlArgs(o: {
   imageTag: string;
   contextDir: string;
   outputPath: string;
+  /** Required on purpose: a caller that forgets it would share cache mounts between apps. */
+  cacheNamespace: string;
   dockerfile?: string;
   noCache?: boolean;
   buildArgs?: Record<string, string>;
@@ -260,8 +279,13 @@ export function buildctlArgs(o: {
     "--local", `dockerfile=${o.contextDir}`,
     ...(o.dockerfile ? ["--opt", `filename=${o.dockerfile}`] : []),
     ...Object.entries(o.buildArgs ?? {})
+      // Never let a caller's build-args pick the namespace: ours comes last and wins.
+      .filter(([k]) => k !== CACHE_NS_ARG)
       .sort(([a], [b]) => a.localeCompare(b))
       .flatMap(([k, v]) => ["--opt", `build-arg:${k}=${v}`]),
+    // `RUN --mount=type=cache,id=x` becomes `<namespace>::x`: a Dockerfile cannot
+    // set this (only the frontend option can), so it cannot reach another app's cache.
+    "--opt", `build-arg:${CACHE_NS_ARG}=${cacheNamespaceFor(o.cacheNamespace)}`,
     "--output", `type=docker,name=${o.imageTag},dest=${o.outputPath}`,
   ];
 }

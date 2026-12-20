@@ -71,6 +71,25 @@ export function migrate() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS login_attempts (
+      username TEXT PRIMARY KEY,
+      failures INTEGER NOT NULL DEFAULT 0,
+      last_failure_at INTEGER NOT NULL DEFAULT 0,
+      locked_until INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS oauth_flows (
+      id TEXT PRIMARY KEY,
+      provider TEXT NOT NULL,
+      state TEXT NOT NULL,
+      nonce TEXT NOT NULL,
+      verifier TEXT NOT NULL,
+      return_to TEXT NOT NULL,
+      link_user_id TEXT,
+      session_hash TEXT,
+      expires_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS app_old_names (
       host TEXT PRIMARY KEY,
       app_id TEXT NOT NULL REFERENCES apps(id) ON DELETE CASCADE,

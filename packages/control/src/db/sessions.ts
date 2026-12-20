@@ -12,6 +12,11 @@ export interface Session {
   created_at: string;
 }
 
+// expires_at is written as an ISO string ("2026-12-19T10:00:00.000Z") and datetime('now')
+// is "2026-12-19 10:00:00". Compared as TEXT, "T" sorts after " ", so on the day of expiry a
+// dead session stayed valid until midnight UTC. Every comparison therefore goes through
+// datetime(expires_at), which reads both forms (and old rows) and turns an unreadable value
+// into NULL, i.e. expired.
 export function createSession(userId: string, opts: { viaSso?: boolean } = {}): Session {
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(
@@ -36,7 +41,7 @@ export function getSessionUser(token: string): User | undefined {
       `SELECT u.*
        FROM sessions s
        JOIN users u ON u.id = s.user_id
-       WHERE s.token = ? AND s.expires_at > datetime('now')`
+       WHERE s.token = ? AND datetime(s.expires_at) > datetime('now')`
     )
     .get(token) as unknown as User | undefined;
   return row;
@@ -49,7 +54,7 @@ export function getSessionContext(token: string): { user: User; viaSso: boolean 
       `SELECT u.*, s.via_sso AS __via_sso
        FROM sessions s
        JOIN users u ON u.id = s.user_id
-       WHERE s.token = ? AND s.expires_at > datetime('now')`
+       WHERE s.token = ? AND datetime(s.expires_at) > datetime('now')`
     )
     .get(token) as unknown as (User & { __via_sso: number }) | undefined;
   if (!row) return undefined;
@@ -70,5 +75,5 @@ export function deleteAllUserSessions(userId: string): void {
 
 export function deleteExpiredSessions(): void {
   deleteExpiredSso();
-  db.prepare(`DELETE FROM sessions WHERE expires_at <= datetime('now')`).run();
+  db.prepare(`DELETE FROM sessions WHERE datetime(expires_at) <= datetime('now')`).run();
 }

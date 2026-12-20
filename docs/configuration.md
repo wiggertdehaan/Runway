@@ -18,7 +18,7 @@ environment variables:
 |---|---|---|
 | `DASHBOARD_DOMAIN` | asked | Hostname of the dashboard, for example `runway.example.com`. Its DNS A record must already point at the server. |
 | `ACME_EMAIL` | asked | Email for the Let's Encrypt account and expiry notices. |
-| `RUNWAY_EGRESS` | `0` | Set to `1` to also install the host egress rules for app containers (see [Operations](operations.md#limit-what-apps-can-reach-egress-rules)). |
+| `RUNWAY_EGRESS` | `1` on a new installation, unchanged on an update | Installer only. Installs the host egress rules for app containers and keeps them across reboots (systemd unit); `0` skips it (see [Operations](operations.md#limit-what-apps-can-reach-egress-rules)). |
 | `RUNWAY_REPO` | the GitHub repository | Git repository to clone. |
 | `RUNWAY_VERSION` | `main` | Branch, tag or commit to check out. |
 | `RUNWAY_DIR` | `/opt/runway` | Install directory. |
@@ -78,6 +78,9 @@ Containers and networks:
 |---|---|---|
 | `RUNWAY_PROXY_DEPTH` | `0` | Proxies between the internet and Traefik (Cloudflare in front = `1`). The basic-auth lockout and flood guard take the visitor from `X-Forwarded-For` that many addresses from the right. `0` means the connection's own address, right when visitors reach Traefik directly, and it cannot be forged. Set it together with `RUNWAY_TRUSTED_PROXIES`. |
 | `RUNWAY_TRUSTED_PROXIES` | `127.0.0.1/32` | Address ranges (comma separated) of proxies in front of Traefik whose `X-Forwarded-For` it may believe. The default trusts nobody. Behind Cloudflare list its published ranges and set `RUNWAY_PROXY_DEPTH=1`. Without both, everyone behind the proxy counts as one address for the basic-auth lockout (safe, but five wrong guesses by anyone lock them all out). Applies to the `websecure` entrypoint of the gateway, after `docker compose up -d`. |
+| `RUNWAY_BODY_LIMIT_BYTES` | `1048576` | Largest request body control reads, in bytes (1 KB to 64 MB; anything else falls back). Applies to the dashboard, `/api/v1` and `/mcp`; the deploy upload (`POST /api/v1/app/deploy`) is streamed to disk under its own limit. Too large answers `413`. |
+| `RUNWAY_CONTROL_MEM_LIMIT` | `2g` | Memory ceiling of the control container (compose `mem_limit`). Raise it on a server that deploys very large uploads. |
+
 | `RUNWAY_MAX_CONCURRENT_DEPLOYS` | `2` | Deploys (and rebuilds) that build and scan at the same time, 1 to 16. The others wait their turn. |
 | `RUNWAY_MAX_QUEUED_DEPLOYS` | `8` | How many uploads may wait for a slot before the next one is refused with `429` and a `Retry-After`. Rebuilds started by Runway itself always wait. |
 | `RUNWAY_WORK_DIR` | next to the database (`/data/work`) | Scratch folder for scans, Dockerfile analysis, dependency updates and image reads. On the data volume on purpose: `/tmp` is a RAM disk. Stale folders from a crash are removed hourly. |

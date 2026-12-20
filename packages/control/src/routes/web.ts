@@ -45,6 +45,7 @@ const APP_VERSION = (() => {
 })();
 import { getAppByDomain, listApps, createApp, deleteApp, deletedAppsVisibleTo, getApp, ownerUsernameOf, setAppOwner, type App } from "../db/apps.js";
 import { getEnvVars, setEnvVars, deleteEnvVar } from "../db/env.js";
+import { checkEnvLimits } from "../util/env-limits.js";
 import { getVolumes, setVolumes, deleteVolume } from "../db/volumes.js";
 import {
   createDevToken,
@@ -124,6 +125,8 @@ import {
   waitText,
 } from "../auth/twofa-limit.js";
 import { verifyPassword } from "../auth/password.js";
+import { beginLoginAttempt, loginSucceeded } from "../auth/login-limit.js";
+import { sourceKey } from "../util/ip-key.js";
 import {
   consumeBackupCode,
   deleteBackupCodes,
@@ -192,6 +195,9 @@ import {
 import {
   LOGIN_RETURN_COOKIE,
   PREAUTH_COOKIE,
+  deleteHostCookie,
+  readHostCookie,
+  setHostCookie,
   clearSessionCookie,
   expireLegacySessionCookie,
   readSessionToken,
@@ -325,19 +331,9 @@ function isSecureRequest(c: Context): boolean {
 // Google/Microsoft callback sets them too when a TOTP step follows SSO.
 
 function takeLoginReturn(c: Context): string {
-  const raw = getCookie(c, LOGIN_RETURN_COOKIE);
-  if (raw !== undefined) deleteCookie(c, LOGIN_RETURN_COOKIE, { path: "/", secure: isSecureRequest(c) });
+  const raw = readHostCookie(c, LOGIN_RETURN_COOKIE);
+  if (raw !== undefined) deleteHostCookie(c, LOGIN_RETURN_COOKIE);
   return safeReturnTo(raw, () => false);
-}
-
-function preauthCookieOptions(c: Context) {
-  return {
-    httpOnly: true,
-    sameSite: "Lax" as const,
-    path: "/",
-    maxAge: 5 * 60,
-    secure: isSecureRequest(c),
-  };
 }
 
 // ── Helpers ──────────────────────────────────────────────
@@ -547,18 +543,18 @@ webRoutes.post("/setup", async (c) => {
   // Wrong guesses are counted per address and for the whole server; the answer
   // never says more than "not right", and the token never goes into a URL.
   const ip = getClientIp(c);
-  if (isRateLimited(`setup:${ip}`, SETUP_MAX_PER_IP, SETUP_WINDOW_MS) || isRateLimited("setup:all", SETUP_MAX_TOTAL, SETUP_WINDOW_MS)) {
+  if (isRateLimited(`setup:${sourceKey(ip)}`, SETUP_MAX_PER_IP, SETUP_WINDOW_MS) || isRateLimited("setup:all", SETUP_MAX_TOTAL, SETUP_WINDOW_MS)) {
     return c.redirect("/setup?error=wait");
   }
   const body = await c.req.parseBody();
   const expected = currentSetupToken();
   if (!expected || !setupTokenMatches(body["setup_token"] as string | undefined, expected.token)) {
-    recordFailedAttempt(`setup:${ip}`, SETUP_WINDOW_MS);
+    recordFailedAttempt(`setup:${sourceKey(ip)}`, SETUP_WINDOW_MS);
     recordFailedAttempt("setup:all", SETUP_WINDOW_MS);
     console.warn(`Setup attempt with a wrong token from ${ip}`);
     return c.redirect("/setup?error=token");
   }
-  clearAttempts(`setup:${ip}`);
+  clearAttempts(`setup:${sourceKey(ip)}`);
 
   const username = (body["username"] as string | undefined)?.trim();
   const password = body["password"] as string | undefined;
@@ -591,13 +587,7 @@ webRoutes.get("/login", (c) => {
   expireLegacySessionCookie(c);
   const wanted = safeReturnTo(c.req.query("return_to"), () => false);
   if (wanted !== "/") {
-    setCookie(c, LOGIN_RETURN_COOKIE, wanted, {
-      httpOnly: true,
-      sameSite: "Lax",
-      path: "/",
-      maxAge: 5 * 60,
-      secure: isSecureRequest(c),
-    });
+    setHostCookie(c, LOGIN_RETURN_COOKIE, wanted, 5 * 60);
   }
   const error = c.req.query("error");
   const locked = c.req.query("locked");
@@ -665,20 +655,34 @@ webRoutes.post("/login", async (c) => {
     return c.redirect("/login?error=1");
   }
 
+  // The account's own limit (auth/login-limit.ts): checked and charged BEFORE
+  // the password is looked at, whatever address the guess comes from.
+  const gate = beginLoginAttempt(username, !!getUserByUsername(username));
+  if (!gate.allowed) {
+    recordFailedAttempt(ip);
+    return c.redirect("/login?locked=1");
+  }
+
   const user = await authenticate(username, password);
   if (!user) {
     recordFailedAttempt(ip);
     logAudit("unknown", username, "login_failed", {
       detail: `IP: ${ip}`,
     });
+    if (gate.lockSeconds > 0) {
+      logAudit("unknown", username, "login_account_locked", {
+        detail: `${gate.failures} wrong passwords in a row; locked for ${waitText(gate.lockSeconds)}`,
+      });
+    }
     return c.redirect("/login?error=1");
   }
 
+  loginSucceeded(user.username);
   clearAttempts(ip);
 
   if (isTotpEnabled(user)) {
     const preauth = createPreauthSession(user.id);
-    setCookie(c, PREAUTH_COOKIE, preauth.token, preauthCookieOptions(c));
+    setHostCookie(c, PREAUTH_COOKIE, preauth.token, 5 * 60);
     return c.redirect("/login/2fa");
   }
 
@@ -694,7 +698,7 @@ webRoutes.post("/login", async (c) => {
 // password (which clears the login counter) does not wipe it. It is generous
 // on purpose: one office behind one address must not lock itself out. The
 // per-user counter (auth/twofa-limit.ts) is the real brake.
-const TWOFA_IP_SCOPE = (ip: string) => `2fa:${ip}`;
+const TWOFA_IP_SCOPE = (ip: string) => `2fa:${sourceKey(ip)}`;
 const TWOFA_IP_MAX = 30;
 
 /**
@@ -744,7 +748,7 @@ async function verifySecondFactor(
 }
 
 webRoutes.get("/login/2fa", (c) => {
-  const token = getCookieValue(c, PREAUTH_COOKIE);
+  const token = readHostCookie(c, PREAUTH_COOKIE);
   if (!token || !getPreauthUserId(token)) return c.redirect("/login");
   const error = c.req.query("error");
   const locked = c.req.query("locked");
@@ -794,11 +798,11 @@ webRoutes.post("/login/2fa", async (c) => {
   const ip = getClientIp(c);
   if (isRateLimited(TWOFA_IP_SCOPE(ip), TWOFA_IP_MAX)) return c.redirect("/login/2fa?locked=1");
 
-  const token = getCookieValue(c, PREAUTH_COOKIE);
+  const token = readHostCookie(c, PREAUTH_COOKIE);
   if (!token) return c.redirect("/login");
   const userId = getPreauthUserId(token);
   if (!userId) {
-    deleteCookie(c, PREAUTH_COOKIE, { path: "/" });
+    deleteHostCookie(c, PREAUTH_COOKIE);
     return c.redirect("/login");
   }
   const user = getUser(userId);
@@ -816,7 +820,7 @@ webRoutes.post("/login/2fa", async (c) => {
     // reset the per-user counter.
     if (recordPreauthFailure(token) >= MAX_FAILURES_PER_PREAUTH) {
       deletePreauthSession(token);
-      deleteCookie(c, PREAUTH_COOKIE, { path: "/" });
+      deleteHostCookie(c, PREAUTH_COOKIE);
       return c.redirect("/login?locked=1");
     }
     return c.redirect("/login/2fa?error=1");
@@ -825,7 +829,7 @@ webRoutes.post("/login/2fa", async (c) => {
   clearAttempts(TWOFA_IP_SCOPE(ip));
 
   deletePreauthSession(token);
-  deleteCookie(c, PREAUTH_COOKIE, { path: "/" });
+  deleteHostCookie(c, PREAUTH_COOKIE);
 
   const session = createSession(user.id);
   setSessionCookie(c, session.token);
@@ -834,9 +838,9 @@ webRoutes.post("/login/2fa", async (c) => {
 });
 
 webRoutes.post("/login/2fa/cancel", (c) => {
-  const token = getCookieValue(c, PREAUTH_COOKIE);
+  const token = readHostCookie(c, PREAUTH_COOKIE);
   if (token) deletePreauthSession(token);
-  deleteCookie(c, PREAUTH_COOKIE, { path: "/" });
+  deleteHostCookie(c, PREAUTH_COOKIE);
   return c.redirect("/login");
 });
 
@@ -846,15 +850,6 @@ webRoutes.post("/logout", (c) => {
   clearSessionCookie(c);
   return c.redirect("/login");
 });
-
-function getCookieValue(c: Context, name: string): string | undefined {
-  const header = c.req.header("cookie") ?? "";
-  for (const part of header.split(";")) {
-    const [k, ...rest] = part.trim().split("=");
-    if (k === name) return rest.join("=");
-  }
-  return undefined;
-}
 
 // ── Protected routes ─────────────────────────────────────
 
@@ -2687,6 +2682,8 @@ webRoutes.post("/apps/:id/env", async (c) => {
   const key = (body["key"] as string | undefined)?.trim();
   const value = body["value"] as string | undefined;
   if (key && /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && value !== undefined) {
+    const tooBig = checkEnvLimits(getEnvVars(app.id), { [key]: value });
+    if (tooBig) return c.text(tooBig, 400);
     setEnvVars(app.id, { [key]: value });
   }
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1`);
@@ -2970,6 +2967,18 @@ webRoutes.post("/users/:id/email", async (c) => {
     if (!entry || entry.kind !== "email") return c.redirect("/users?error=email_invalid");
     const owner = getUserByEmail(entry.value);
     if (owner && owner.id !== target.id) return c.redirect("/users?error=email_taken");
+    // Whoever controls this address can sign in as the person through Google
+    // or Microsoft, admin accounts included. Setting it therefore needs the
+    // acting admin's own second factor: a hijacked admin session without it
+    // cannot hand itself (or an attacker) another account.
+    if (!isTotpEnabled(current)) return c.redirect("/users?error=email_needs_2fa");
+    const checked = await verifySecondFactor(current, ((await c.req.parseBody())["code"] as string | undefined) ?? "", {
+      allowBackup: false,
+      ip: getClientIp(c),
+      via: "admin sign-in address change",
+    });
+    if (checked === "locked") return c.redirect("/users?error=2fa_locked");
+    if (checked !== "ok") return c.redirect("/users?error=1");
     email = entry.value;
   }
   setUserEmail(target.id, email);
@@ -4611,6 +4620,7 @@ webRoutes.get("/account", (c) => {
       </p>
       ${pwSaved ? '<p style="color:var(--ok);margin:0 0 0.75rem">Password updated.</p>' : ""}
       ${pwError === "wrong" ? '<div class="error" style="margin-bottom:0.75rem">Current password is incorrect.</div>' : ""}
+      ${pwError === "locked" ? '<div class="error" style="margin-bottom:0.75rem">Too many wrong passwords. Try again later.</div>' : ""}
       ${pwError === "short" ? '<div class="error" style="margin-bottom:0.75rem">New password must be at least 8 characters.</div>' : ""}
       ${pwError === "mismatch" ? '<div class="error" style="margin-bottom:0.75rem">New passwords do not match.</div>' : ""}
       <form method="POST" action="/account/password">
@@ -4939,10 +4949,23 @@ webRoutes.post("/account/password", async (c) => {
   const next = (body["new_password"] as string | undefined) ?? "";
   const confirm = (body["confirm_password"] as string | undefined) ?? "";
 
+  // Checking the current password is a password guess like any other: the same
+  // schedule as signing in (auth/login-limit.ts), under its own counter so a
+  // thief with a stolen session cannot lock the person out of signing in, and
+  // charged before the password is looked at.
+  const pwKey = `pw:${user.username}`;
+  const gate = beginLoginAttempt(pwKey, true);
+  if (!gate.allowed) return c.redirect("/account?pw_error=locked");
   const ok = await verifyPassword(current, user.password_hash);
   if (!ok) {
+    if (gate.lockSeconds > 0) {
+      logAudit(user.id, user.username, "password_check_locked", {
+        detail: `${gate.failures} wrong current passwords in a row; locked for ${waitText(gate.lockSeconds)}`,
+      });
+    }
     return c.redirect("/account?pw_error=wrong");
   }
+  loginSucceeded(pwKey);
   if (next.length < 8) {
     return c.redirect("/account?pw_error=short");
   }

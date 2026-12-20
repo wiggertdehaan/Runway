@@ -66,13 +66,30 @@ and environment of apps, the database, the TLS certificates and the build cache.
   from a Google or Microsoft sign-in, or for a token the account has a linked identity.
   A password sign-in always needs TOTP once the rule covers the person. With the SSO
   setting off, people with an authenticator are asked for a code after the SSO step and
-  people without one must set it up. Switching the rule on is refused when the admin's
+  people without one must set it up. A person who turned on an authenticator is also
+  asked for it after an SSO sign-in when the rule does not cover them: only the rule
+  plus "SSO counts" skips the code. Switching the rule on is refused when the admin's
   own session would not comply. A reset of someone's 2FA by an admin sends them back
   to setup at their next sign-in. Audit: `require_2fa_changed`, `2fa_enrolled_forced`.
-- Sign-in attempts are limited to 5 failures per 15 minutes per address, kept in
-  SQLite so a restart does not reset them.
-- Google and Microsoft sign-in uses the authorization code flow with a random `state`
-  cookie. It only signs in, links or creates an account for an address the provider
+- Sign-in attempts are limited to 5 failures per 15 minutes per address (an IPv6
+  address counts as its whole /64), kept in SQLite so a restart does not reset them.
+  On top of that every password check is charged to the **account**, whatever address
+  it comes from: ten wrong passwords are free, then locks of 1, 5, 15 and 60 minutes,
+  and a right password is refused while a lock runs. The same counts for names that do
+  not exist, so the answer does not reveal real accounts. A correct password or a new
+  password resets it. The same schedule (separate counter) guards the "current
+  password" field on the Account page. The price: someone can keep a known account
+  locked by failing on purpose; SSO sign-in is unaffected and the lock ends by itself.
+- Every request body is capped at 1 MB (`RUNWAY_BODY_LIMIT_BYTES`), except the deploy
+  upload, which is streamed to disk under its own limit. An app has at most 200 env
+  vars (names up to 128 characters, values up to 32 KB) and `/app/logs` returns at
+  most 5000 lines. The control container has a memory ceiling (`mem_limit`).
+- Google and Microsoft sign-in uses the authorization code flow. The `state`, nonce,
+  PKCE verifier, return path and (for linking) the account and session are kept on the
+  server, in one row per attempt that can be used once, behind a single random
+  `__Host-` cookie, so an app on a sibling subdomain cannot plant them. The 2FA
+  pre-auth marker and the return path after sign-in are `__Host-` cookies too. Setting
+  the sign-in address of another account needs the acting admin's own 2FA code. It only signs in, links or creates an account for an address the provider
   says is verified, and creates accounts only for addresses or domains on the
   allowlist or with an open invitation. A redirect target must be a relative path or
   one of Runway's own hosts.
@@ -135,8 +152,17 @@ kept 90 days (at most 100,000), lines about people are never pruned.
   (`BUILDKIT_GC_KEEPSTORAGE`).
 - Health check paths and volume mount paths are validated against strict character
   allowlists, so they cannot carry a command or a path traversal.
-- Outbound requests Runway makes itself (the webhook, registry lookups, the KEV feed)
-  go through an SSRF guard that re-checks the address just before the request.
+- Outbound requests Runway makes itself (the webhook, registry lookups) go through
+  `pinnedFetch`: the name is resolved once, every address is checked against the private,
+  link-local, CGNAT, documentation, 6to4, Teredo, NAT64 and IPv4-in-IPv6 ranges, and the
+  connection is made to exactly those addresses (a name that answers differently a second
+  time, DNS rebinding, gets nothing). Redirects are never followed and the response is
+  bounded.
+- `RUN --mount=type=cache` caches are per app (`BUILDKIT_CACHE_MOUNT_NS=app-<id>`, set by
+  Runway and not changeable from a Dockerfile), so one app's build cannot read or poison
+  another's cache. The first build of an app after the upgrade starts with an empty cache.
+- Backups made with `scripts/backup-db.sh` are `600` in a `700` folder: they hold the same
+  secrets as the database.
 
 ## Running apps
 
@@ -200,7 +226,7 @@ Be clear about what Runway does not do:
 - **BuildKit runs privileged.** Builds are isolated from control and from apps by
   network and sandbox, but a container escape from a build step would reach the host.
   Anyone who may deploy can run code in a build step, so treat deploy rights as trusted.
-- **The egress rules are opt-in** and cover IPv4 only.
+- **The egress rules** are on for a new installation and persistent (systemd unit), but an existing server keeps them off until `egress-rules.sh enable`, and they cover IPv4 only. Runway cannot see from inside the container whether they are installed.
 - **The CSP still allows inline scripts and styles**, which the dashboard uses for its
   copy and reveal buttons.
 - **ID tokens from Google and Microsoft are decoded, not signature-verified.** That is
@@ -222,7 +248,7 @@ Be clear about what Runway does not do:
   `gmail.com`.
 - Use user tokens with the smallest scope and a short expiry for agents and CI, and
   revoke the ones you no longer use.
-- Apply the egress rules (`plan`, then `apply`) and test from an app container.
+- Turn the egress rules on (`plan`, then `enable`) and test from an app container; after a reboot `status` must still say installed.
 - Keep the server patched, and Runway itself (`git pull`, `docker compose pull`,
   `docker compose up -d --build`).
 - Back up `scripts/backup-db.sh` output off the server and protect it like the live

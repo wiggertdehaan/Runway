@@ -75,6 +75,7 @@ import { reconcileInstance } from "../cloudflare/reconcile.js";
 import { getTunnelId } from "../cloudflare/tunnel.js";
 import { appContainerName } from "../deploy/index.js";
 import { getEnvVars, setEnvVars, deleteEnvVar } from "../db/env.js";
+import { checkEnvLimits, clampTail } from "../util/env-limits.js";
 import { notifyDeployFailure } from "../util/webhook.js";
 import { getVolumes, setVolumes, deleteVolume } from "../db/volumes.js";
 import { getAppAllowedEmails, setAppAllowedEmails } from "../db/app-emails.js";
@@ -584,10 +585,9 @@ apiRoutes.get("/app/status", async (c) => {
 
 apiRoutes.get("/app/logs", async (c) => {
   const app = c.get("app");
-  const tailParam = c.req.query("tail");
-  const tail = tailParam ? parseInt(tailParam, 10) : 200;
+  const tail = clampTail(c.req.query("tail"));
   try {
-    const logs = await getAppLogs(app, Number.isNaN(tail) ? 200 : tail);
+    const logs = await getAppLogs(app, tail);
     return c.json(logs);
   } catch (err: any) {
     return c.json({ error: err?.message ?? "Log fetch failed" }, 500);
@@ -631,6 +631,8 @@ apiRoutes.put("/app/env", async (c) => {
     clean[key] = String(value);
   }
 
+  const tooBig = checkEnvLimits(getEnvVars(app.id), clean, toDelete);
+  if (tooBig) return c.json({ error: tooBig }, 400);
   setEnvVars(app.id, clean);
   for (const key of toDelete) deleteEnvVar(app.id, key);
   return c.json({ app_id: app.id, env: getEnvVars(app.id) });

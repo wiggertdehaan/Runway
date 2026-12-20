@@ -16,6 +16,7 @@
 
 import { RunwayClient } from "./client.js";
 import { RunwayApiError, RunwayUsageError } from "./errors.js";
+import { fenceUntrusted } from "./untrusted.js";
 import { cleanText, type EventItem, type EventsPage } from "./events.js";
 import type { RunwayRegistry } from "./registry.js";
 import type { ServerConfig } from "./config.js";
@@ -269,7 +270,8 @@ export function cleanApp(raw: unknown): AppSummary | null {
     configured: a.configured === true,
   };
   const description = typeof a.description === "string" ? cleanText(a.description, 400).text : "";
-  if (description) out.description = description;
+  // Written by an owner or taken from a README: shown, never obeyed.
+  if (description) out.description = fenceUntrusted(description, { max: 400, inline: true });
   if (typeof can.rebuild === "boolean") out.can_rebuild = can.rebuild;
   if (typeof can.rescan === "boolean") out.can_rescan = can.rescan;
   return out;

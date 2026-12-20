@@ -32,7 +32,7 @@ export function getPreauthUserId(token: string): string | undefined {
   const row = db
     .prepare(
       `SELECT user_id FROM preauth_sessions
-       WHERE token = ? AND expires_at > datetime('now')`
+       WHERE token = ? AND datetime(expires_at) > datetime('now')`
     )
     .get(token) as { user_id: string } | undefined;
   return row?.user_id;
@@ -44,7 +44,7 @@ export function deletePreauthSession(token: string): void {
 
 export function deleteExpiredPreauth(): void {
   db.prepare(
-    `DELETE FROM preauth_sessions WHERE expires_at <= datetime('now')`
+    `DELETE FROM preauth_sessions WHERE datetime(expires_at) <= datetime('now')`
   ).run();
 }
 

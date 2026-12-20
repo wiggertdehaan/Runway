@@ -3,6 +3,7 @@
  */
 
 import { apiErrorFromResponse, redactSecrets, RunwayApiError } from "./errors.js";
+import { PullTooLargeError, maxPullBytes } from "./pull.js";
 import { cleanEventDetail, cleanEventsPage, type EventDetailOut, type EventsPage } from "./events.js";
 
 export type Runtime = "node" | "python" | "go" | "static";
@@ -380,8 +381,26 @@ export class RunwayClient {
     const res = await this.send(url, { method: "GET", headers: this.authHeaders() }, PULL_TIMEOUT_MS);
     if (res.status === 404) return null;
     if (!res.ok) throw await apiErrorFromResponse(res, [this.apiKey]);
-    const arrayBuffer = await res.arrayBuffer();
-    return Buffer.from(arrayBuffer);
+    // The server is not trusted with our memory: stop at the limit, announced or not.
+    const limit = maxPullBytes();
+    const announced = Number(res.headers.get("content-length") ?? "0");
+    if (announced > limit) throw new PullTooLargeError(limit);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    if (res.body) {
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > limit) {
+          await reader.cancel().catch(() => undefined);
+          throw new PullTooLargeError(limit);
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+    return Buffer.concat(chunks);
   }
 
   /**

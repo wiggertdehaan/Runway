@@ -173,7 +173,9 @@ docker system df                            # roughly the Data figure (decimal G
 
 Every app runs on its own Docker network, so apps cannot reach each other or the
 control plane by name. What they can reach outside Docker is a host firewall
-matter, so it is an explicit, reversible step and not part of the default install.
+matter, so it is an explicit, reversible step. A **new installation turns it on for you**
+(and keeps it on after a reboot); an update of an existing server leaves its network
+behaviour alone until you run `enable`.
 `scripts/egress-rules.sh` refuses traffic from the app and build networks to the
 cloud metadata address (`169.254.169.254`), private ranges (RFC1918, `100.64.0.0/10`
 which includes Tailscale) and the host itself, and leaves the internet alone. It
@@ -181,18 +183,20 @@ only ever matches those interfaces, so SSH and the rest of the host are untouche
 
 ```bash
 sudo /opt/runway/scripts/egress-rules.sh plan      # show what it would do, change nothing
-sudo /opt/runway/scripts/egress-rules.sh apply     # install the rules (safe to repeat)
+sudo /opt/runway/scripts/egress-rules.sh enable    # apply now AND after every reboot / Docker restart (systemd unit)
+sudo /opt/runway/scripts/egress-rules.sh disable   # stop the unit, remove it and the rules
+sudo /opt/runway/scripts/egress-rules.sh apply     # install the rules for now only (safe to repeat)
 sudo /opt/runway/scripts/egress-rules.sh status
 sudo /opt/runway/scripts/egress-rules.sh remove    # roll back
-sudo /opt/runway/scripts/egress-rules.sh persist   # print a systemd unit that re-applies at boot
+sudo /opt/runway/scripts/egress-rules.sh persist   # only print that systemd unit
 ```
 
 Options: `--allow-net 10.20.0.0/24` lets apps reach a private destination after all
 (an internal API over a VPN), and `--allow-dns IP` names a resolver that is a private
-address. The rules live in the kernel only and are gone after a reboot unless you
-install the unit that `persist` prints. After `apply`, check from an app container
+address. The rules live in the kernel only, so they are gone after a reboot unless the unit is
+installed (`enable`; the options you pass are written into it). After `apply`, check from an app container
 that DNS and the internet still work and that the metadata address does not answer.
-The rules cover IPv4. `RUNWAY_EGRESS=1` on the installer does the `apply` for you.
+The rules cover IPv4. The installer runs `enable` on a new installation; `RUNWAY_EGRESS=0` skips it, `RUNWAY_EGRESS=1` also does it on an update. On a host without systemd it falls back to `apply` and says the rules will not survive a reboot. Check after a reboot with `status`.
 
 ## API and MCP only with a Cloudflare service token (optional)
 

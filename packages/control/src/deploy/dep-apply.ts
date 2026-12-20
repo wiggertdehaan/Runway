@@ -299,7 +299,7 @@ export const lockSyncViaBuildKit: LockSync = async (input) => {
     writeFileSync(join(ctx, "Dockerfile"), lockSyncDockerfile(input.nodeImage));
     const tarPath = join(dir, "ctx.tar");
     tarRun(["-cf", tarPath, "-C", ctx, "."]);
-    await buildImageFromTar(readFileSync(tarPath), { imageTag, noCache: true });
+    await buildImageFromTar(readFileSync(tarPath), { imageTag, noCache: true, cacheNamespace: input.appId });
     const lock = await readFileFromImage(imageTag, "/package-lock.json", MAX_MANIFEST_BYTES * 4);
     return lock.toString("utf8");
   } finally {

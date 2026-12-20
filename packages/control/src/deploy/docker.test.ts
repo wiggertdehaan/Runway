@@ -1,9 +1,9 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { buildctlArgs, docker, runContainer } from "./docker.js";
+import { buildctlArgs, cacheNamespaceFor, docker, runContainer } from "./docker.js";
 import { FakeDocker } from "./fake-docker.js";
 
 describe("buildctlArgs", () => {
-  const base = { imageTag: "runway-app-x:v1", contextDir: "/exchange/b-ctx", outputPath: "/exchange/b-out.tar" };
+  const base = { imageTag: "runway-app-x:v1", contextDir: "/exchange/b-ctx", outputPath: "/exchange/b-out.tar", cacheNamespace: "abc123def456" };
   it("omits --no-cache by default", () => {
     expect(buildctlArgs(base)).not.toContain("--no-cache");
   });
@@ -18,6 +18,25 @@ describe("buildctlArgs", () => {
     expect(i).toBeGreaterThan(0);
     expect(args[i - 1]).toBe("--opt");
     expect(args.indexOf("build-arg:Z=1")).toBeGreaterThan(i);
+  });
+  it("gives every build its own cache-mount namespace, per app", () => {
+    const a = buildctlArgs({ ...base, cacheNamespace: "appaaaaaaaaa" });
+    const b = buildctlArgs({ ...base, cacheNamespace: "appbbbbbbbbb" });
+    expect(a).toContain("build-arg:BUILDKIT_CACHE_MOUNT_NS=app-appaaaaaaaaa");
+    expect(b).toContain("build-arg:BUILDKIT_CACHE_MOUNT_NS=app-appbbbbbbbbb");
+    expect(a[a.indexOf("build-arg:BUILDKIT_CACHE_MOUNT_NS=app-appaaaaaaaaa") - 1]).toBe("--opt");
+  });
+  it("a caller's own build-args cannot pick or override the namespace", () => {
+    const args = buildctlArgs({ ...base, buildArgs: { BUILDKIT_CACHE_MOUNT_NS: "app-victimvictim", X: "1" } });
+    expect(args.filter((a) => a.startsWith("build-arg:BUILDKIT_CACHE_MOUNT_NS="))).toEqual([
+      "build-arg:BUILDKIT_CACHE_MOUNT_NS=app-abc123def456",
+    ]);
+    expect(args).toContain("build-arg:X=1");
+  });
+  it("sanitises the id and refuses an empty one", () => {
+    expect(cacheNamespaceFor("AbC_1.x")).toBe("app-abc_1.x");
+    expect(cacheNamespaceFor("a b/c")).toBe("app-a-b-c");
+    expect(() => cacheNamespaceFor("")).toThrow();
   });
   it("passes a custom Dockerfile name", () => {
     const args = buildctlArgs({ ...base, dockerfile: "Dockerfile.prod" });

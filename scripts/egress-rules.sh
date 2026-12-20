@@ -7,6 +7,9 @@
 #   egress-rules.sh status    Show whether the rules are installed. Exit 0 = installed.
 #   egress-rules.sh remove    ROLLBACK: delete every rule and chain this script created.
 #   egress-rules.sh persist   Print a systemd unit that re-applies the rules at boot (installs nothing).
+#   egress-rules.sh enable    Install that unit, enable it and start it now: the rules are applied and
+#                        come back after every reboot and every Docker restart. Needs root and systemd.
+#   egress-rules.sh disable   Stop and remove the unit and delete the rules (the opposite of enable).
 #
 # Options (before or after the command):
 #   --dry-run            Print the commands instead of running them (plan is the same thing).
@@ -36,14 +39,17 @@
 #
 # It never touches traffic that does not enter through one of those
 # interfaces, so SSH and everything else on the host is unaffected. Rules live in
-# the kernel only: they are gone after a reboot unless you install the unit that
-# `persist` prints.
+# the kernel only: they are gone after a reboot unless the unit is installed
+# (`enable`; `persist` only prints it). The options you pass to `enable` or
+# `persist` (--allow-dns, --allow-net, --no-host-guard) are written into the unit.
 #
 # Test overrides (used by the test suite; not for production):
 #   RUNWAY_EGRESS_BRIDGES   comma list of extra interface selectors (skips the docker lookup)
 #   RUNWAY_EGRESS_DNS       comma list of resolvers (skips /etc/resolv.conf detection)
 #   RUNWAY_EGRESS_NETWORKS  space-separated Docker network names to look up
 #   RUNWAY_EGRESS_SKIP_ROOT_CHECK=1  skip the root check (the tests put a fake iptables first in PATH)
+#   RUNWAY_EGRESS_UNIT_DIR  where `enable` writes the unit (default /etc/systemd/system)
+#   RUNWAY_EGRESS_SYSTEMCTL the systemctl to call (default: systemctl)
 set -euo pipefail
 
 FWD_CHAIN="RUNWAY-EGRESS"
@@ -65,7 +71,7 @@ usage() { awk 'NR>1 && /^#/ { sub(/^# ?/, ""); print; next } NR>1 { exit }' "$0"
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    plan|apply|status|remove|persist) CMD="$1" ;;
+    plan|apply|status|remove|persist|enable|disable) CMD="$1" ;;
     --dry-run) DRY=1 ;;
     --no-host-guard) HOST_GUARD=0 ;;
     --allow-dns) shift; [ $# -gt 0 ] || die "--allow-dns needs a value"; EXTRA_DNS="${EXTRA_DNS:+$EXTRA_DNS,}$1" ;;
@@ -207,7 +213,7 @@ do_apply() {
     done
     ensure_jump INPUT "$IN_CHAIN"
   fi
-  [ "$DRY" = 1 ] || echo "egress-rules: applied. Rules are not persistent: see '$0 persist'."
+  [ "$DRY" = 1 ] || echo "egress-rules: applied. Not persistent by themselves: '$0 enable' keeps them across reboots."
 }
 
 do_remove() {
@@ -235,10 +241,28 @@ do_status() {
   [ "$ok" = 1 ]
 }
 
-do_persist() {
+# The options to carry into the unit, validated: they end up on an ExecStart line
+# that systemd runs as root, so nothing but plain addresses may pass.
+unit_options() {
+  local out=""
+  if [ -n "$EXTRA_DNS" ]; then
+    echo "$EXTRA_DNS" | grep -Eq '^[0-9a-fA-F.:,]+$' || die "--allow-dns: not a plain address list: $EXTRA_DNS"
+    out="$out --allow-dns $EXTRA_DNS"
+  fi
+  if [ -n "$ALLOW_NETS" ]; then
+    allow_list >/dev/null || exit 1 # dies on anything that is not an IPv4 address or CIDR
+    echo "$ALLOW_NETS" | grep -Eq '^[0-9./,]+$' || die "--allow-net: not a plain address list: $ALLOW_NETS"
+    out="$out --allow-net $ALLOW_NETS"
+  fi
+  [ "$HOST_GUARD" = 1 ] || out="$out --no-host-guard"
+  echo "$out"
+}
+
+unit_text() {
   here="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  # `|| exit 1`: errexit does not reach into a command substitution, a validation failure must stop here.
+  opts="$(unit_options)" || exit 1
   cat <<EOF
-# /etc/systemd/system/runway-egress.service   (print only: nothing was installed)
 [Unit]
 Description=Runway egress rules for app containers
 After=docker.service network-online.target
@@ -247,7 +271,7 @@ Requires=docker.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=$here apply
+ExecStart=$here apply$opts
 ExecStop=$here remove
 
 [Install]
@@ -255,9 +279,49 @@ WantedBy=multi-user.target
 EOF
 }
 
+do_persist() {
+  text="$(unit_text)" || exit 1
+  echo "# /etc/systemd/system/runway-egress.service   (print only: nothing was installed)"
+  printf '%s\n' "$text"
+}
+
+UNIT_NAME="runway-egress.service"
+systemctl_cmd() { "${RUNWAY_EGRESS_SYSTEMCTL:-systemctl}" "$@"; }
+
+need_systemd() {
+  command -v "${RUNWAY_EGRESS_SYSTEMCTL:-systemctl}" >/dev/null 2>&1 || die "systemctl not found: this host has no systemd. Use apply, and re-apply it at boot another way."
+  if [ "${RUNWAY_EGRESS_SKIP_ROOT_CHECK:-}" != 1 ]; then
+    [ "$(id -u)" -eq 0 ] || die "run as root (sudo)"
+  fi
+}
+
+do_enable() {
+  need_systemd
+  unit_dir="${RUNWAY_EGRESS_UNIT_DIR:-/etc/systemd/system}"
+  text="$(unit_text)" || exit 1 # validates the options before anything is written
+  printf '%s\n' "$text" > "${unit_dir:?}/${UNIT_NAME:?}"
+  chmod 644 "${unit_dir:?}/${UNIT_NAME:?}"
+  systemctl_cmd daemon-reload
+  # enable --now starts the unit, whose ExecStart is `apply`: the rules exist when this returns.
+  systemctl_cmd enable --now "$UNIT_NAME"
+  echo "egress-rules: enabled. The rules are applied now and again at every boot and Docker restart."
+}
+
+do_disable() {
+  need_systemd
+  unit_dir="${RUNWAY_EGRESS_UNIT_DIR:-/etc/systemd/system}"
+  systemctl_cmd disable --now "$UNIT_NAME" 2>/dev/null || true
+  rm -f "${unit_dir:?}/${UNIT_NAME:?}"
+  systemctl_cmd daemon-reload
+  do_remove
+  echo "egress-rules: disabled and removed."
+}
+
 case "$CMD" in
   apply) do_apply ;;
   remove) do_remove ;;
   status) do_status ;;
   persist) do_persist ;;
+  enable) do_enable ;;
+  disable) do_disable ;;
 esac

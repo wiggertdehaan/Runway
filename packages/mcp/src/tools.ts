@@ -2,6 +2,8 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AppConfig, RunwayClient, Runtime } from "./client.js";
 import { tarProjectDetailed } from "./tar.js";
+import { cleanDeep, cleanInline, fenceUntrusted } from "./untrusted.js";
+import { extractPulled, renderPullReport } from "./pull.js";
 import { EVENTS_USAGE, renderEventDetail, renderEventsPage } from "./events.js";
 import { maskSecrets, redactSecrets } from "./errors.js";
 import { reportPhase, taskSignal } from "./tasks.js";
@@ -43,18 +45,19 @@ interface DeployResponse {
 function formatScanForAgent(scan: DeployResponse["scan"]): string {
   if (!scan) return "No scan data.";
   if (scan.status === "skipped") {
-    return `Scan skipped${scan.error ? ` (${scan.error})` : ""}.`;
+    return `Scan skipped${scan.error ? ` (${cleanInline(scan.error, 200)})` : ""}.`;
   }
   const c = scan.counts ?? {};
   const summary = `Scan: ${scan.status?.toUpperCase() ?? "?"} — critical=${c.critical ?? 0} high=${c.high ?? 0} medium=${c.medium ?? 0} low=${c.low ?? 0}`;
   const findings = scan.findings ?? [];
   if (findings.length === 0) return `${summary}. No findings.`;
   const topN = findings.slice(0, 10).map((f) => {
+    // Package names, locations and titles come from the app and from advisory feeds.
     const where = f.pkg
-      ? `${f.pkg}${f.version ? `@${f.version}` : ""}`
-      : f.location ?? "";
-    const fix = f.fixedVersion ? ` (fix: ${f.fixedVersion})` : "";
-    return `  [${f.severity}] ${f.source}/${f.id} ${where}${fix}${f.title ? ` — ${f.title}` : ""}`;
+      ? `${cleanInline(f.pkg, 80)}${f.version ? `@${cleanInline(f.version, 40)}` : ""}`
+      : cleanInline(f.location ?? "", 120);
+    const fix = f.fixedVersion ? ` (fix: ${cleanInline(f.fixedVersion, 40)})` : "";
+    return `  [${cleanInline(f.severity, 12)}] ${cleanInline(f.source, 12)}/${cleanInline(f.id, 40)} ${where}${fix}${f.title ? ` — ${cleanInline(f.title, 160)}` : ""}`;
   });
   const truncated =
     scan.truncated || findings.length > topN.length
@@ -237,10 +240,12 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
       reportPhase("Packaging the project");
       let tarBuffer: Buffer;
       let skippedLinks: string[] = [];
+      let omittedSecrets: string[] = [];
       try {
         const packed = await tarProjectDetailed(root);
         tarBuffer = packed.buffer;
         skippedLinks = packed.skippedLinks;
+        omittedSecrets = packed.omittedSecrets;
       } catch (err: any) {
         return {
           content: [
@@ -256,11 +261,17 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
       reportPhase(`Uploaded ${(tarBuffer.length / 1024).toFixed(0)} KB; the server is building, scanning and starting the app (this can take minutes)`);
       const result = (await client.deploy(tarBuffer, taskSignal())) as DeployResponse;
       const scanText = formatScanForAgent(result.scan);
+      // Build output and error text quote the app's own files and commands: fenced as data,
+      // never part of the structured answer. Everything else is cleaned of hidden characters.
+      const { log_tail, error: buildError, ...rest } = result as DeployResponse & { log_tail?: unknown; error?: unknown };
       const blocked = result.status === "blocked";
       const lines = [
         `Uploaded ${(tarBuffer.length / 1024).toFixed(1)} KB from ${root}.`,
         skippedLinks.length > 0
           ? `Left out ${skippedLinks.length} symlink(s) that point outside the project: ${skippedLinks.slice(0, 5).join(", ")}${skippedLinks.length > 5 ? ", ..." : ""}.`
+          : "",
+        omittedSecrets.length > 0
+          ? `Left out ${omittedSecrets.length} credential file(s)/folder(s) on purpose, they never leave your machine: ${omittedSecrets.slice(0, 8).join(", ")}${omittedSecrets.length > 8 ? ", ..." : ""}. Give the app its secrets with runway_set_env.`
           : "",
         "",
         blocked
@@ -269,10 +280,12 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
         "",
         scanText,
         "",
-        result.hint ? `Hint: ${result.hint}` : "",
+        result.hint ? `Hint: ${cleanInline(result.hint, 400)}` : "",
         "",
         "Full response:",
-        JSON.stringify(result, null, 2),
+        JSON.stringify(cleanDeep(rest, 400), null, 2),
+        buildError ? `\nerror:\n${fenceUntrusted(buildError, { max: 4000, keep: "start" })}` : "",
+        log_tail ? `\nlog_tail (build output):\n${fenceUntrusted(log_tail, { max: 8000, keep: "end" })}` : "",
       ].filter((l) => l !== "");
       return {
         content: [{ type: "text", text: lines.join("\n") }],
@@ -381,8 +394,9 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
         };
       }
 
+      let pulled;
       try {
-        await tar.extract({ input: tarBuffer, cwd: dest });
+        pulled = await extractPulled(tarBuffer, dest);
       } catch (err: any) {
         return {
           content: [
@@ -402,6 +416,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
             text: [
               `Pulled ${(tarBuffer.length / 1024).toFixed(1)} KB into ${dest}` +
                 (deploy !== undefined ? ` (deploy #${deploy}).` : "."),
+              ...renderPullReport(pulled),
               "",
               "The extracted files are the build context from the deploy" +
                 (deploy !== undefined ? "" : " (most recent successful one)"),
@@ -578,9 +593,19 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
     "Fetch recent logs from the deployed Runway app container.",
     {},
     async (client) => {
-      const logs = await client.getLogs();
+      const logs = (await client.getLogs()) as { logs?: unknown } & Record<string, unknown>;
+      // Container output is whatever the app printed: fenced, the newest lines kept.
+      const { logs: lines, ...meta } = logs && typeof logs === "object" ? logs : ({} as typeof logs);
       return {
-        content: [{ type: "text", text: JSON.stringify(logs, null, 2) }],
+        content: [
+          {
+            type: "text",
+            text: `${JSON.stringify(cleanDeep(meta, 200), null, 2)}\n\nlogs:\n${fenceUntrusted(
+              Array.isArray(lines) ? lines.join("\n") : lines,
+              { max: 20000, keep: "end" }
+            )}`,
+          },
+        ],
       };
     }
   );

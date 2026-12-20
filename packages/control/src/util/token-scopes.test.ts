@@ -5,6 +5,7 @@ import {
   grantableScopes,
   isScope,
   requiredScope,
+  SENSITIVE_READS,
   scopeCovers,
 } from "./token-scopes.js";
 
@@ -30,6 +31,17 @@ describe("requiredScope", () => {
     expect(requiredScope("GET", "/api/v1/app/status")).toBe("read");
     expect(requiredScope("get", "/api/v1/apps")).toBe("read");
     expect(requiredScope("HEAD", "/api/v1/app")).toBe("read");
+  });
+  it("the reads that return secrets or source need deploy, not read (also via HEAD)", () => {
+    for (const m of ["GET", "get", "HEAD"]) {
+      expect(requiredScope(m, "/api/v1/app/env")).toBe("deploy");
+      expect(requiredScope(m, "/api/v1/app/source")).toBe("deploy");
+    }
+    expect(requiredScope("GET", "/api/v1/app/logs")).toBe("read");
+  });
+  it("every sensitive read is also an audited read", async () => {
+    const { AUDITED_READS } = await import("../middleware/api-audit.js");
+    for (const p of SENSITIVE_READS) expect(AUDITED_READS.has(p)).toBe(true);
   });
   it("anything that is not a plain read needs deploy, so a new route is never a free read", () => {
     for (const m of ["POST", "PUT", "PATCH", "DELETE", "PROPFIND"]) {

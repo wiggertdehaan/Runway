@@ -81,11 +81,17 @@ describe("the Users column and the SSO second step", () => {
     expect(methodOf(P("all"), user())).toBe("none");
     expect(methodOf(P("all", true), user({ ...totp, oauth_sub: "x" }))).toBe("totp");
   });
-  it("a TOTP step follows SSO only when covered, SSO does not count and TOTP exists", () => {
+  it("a TOTP step follows SSO for anyone who has TOTP, unless the rule covers them and SSO counts", () => {
     expect(ssoNeedsTotpStep(P("all", false), user(totp))).toBe(true);
     expect(ssoNeedsTotpStep(P("all", true), user(totp))).toBe(false);
     expect(ssoNeedsTotpStep(P("all", false), user())).toBe(false);
-    expect(ssoNeedsTotpStep(P("off", false), user(totp))).toBe(false);
+    // The default (rule off): an authenticator someone turned on is not skipped by coming in through SSO.
+    expect(ssoNeedsTotpStep(P("off", false), user(totp))).toBe(true);
+    expect(ssoNeedsTotpStep(P("off", true), user(totp))).toBe(true);
+    expect(ssoNeedsTotpStep(P("off", true), user())).toBe(false);
+    // The rule covers admins only: a member with TOTP still gets the step, an admin whose SSO counts does not.
+    expect(ssoNeedsTotpStep(P("admins", true), user({ ...totp, role: "member" }))).toBe(true);
+    expect(ssoNeedsTotpStep(P("admins", true), user({ ...totp, role: "admin" }))).toBe(false);
   });
 });
 

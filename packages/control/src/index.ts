@@ -19,6 +19,7 @@ import { deleteExpiredSessions } from "./db/sessions.js";
 import { cleanupExpiredEntries } from "./middleware/rate-limit.js";
 import { sweepTokenLimits } from "./middleware/token-limit.js";
 import { pruneAttempts } from "./auth/twofa-limit.js";
+import { pruneLoginAttempts } from "./auth/login-limit.js";
 import { pruneApiAudit } from "./db/audit.js";
 import { refreshDb } from "./deploy/scan.js";
 import { startActivityTailer } from "./deploy/activity-tailer.js";
@@ -59,6 +60,7 @@ setInterval(() => {
   cleanupExpiredEntries();
   sweepTokenLimits();
   pruneAttempts();
+  pruneLoginAttempts();
   pruneApiAudit();
   pruneEvents();
   pruneHostMetrics();

@@ -764,6 +764,66 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
   sidebars (`identity.test.ts` measures it); a custom colour is allowed and
   only gets a hint when it is faint.
 
+### Sign-in helper cookies, OAuth flows and limits (security series A)
+- Helper cookies (OAuth flow id, 2FA pre-auth marker, return path) go through
+  `readHostCookie` / `setHostCookie` / `deleteHostCookie` in `middleware/cookies.ts`:
+  `__Host-` over HTTPS, only the prefixed name is read there, never a Domain. Do not
+  set a new sign-in cookie with `setCookie` directly.
+- The OAuth flow lives in `oauth_flows` (`db/oauth-flows.ts`), one single-use row
+  behind the `runway_oauth` cookie. State, nonce, verifier, return path, the account
+  to link and the hash of the session that pressed "Link" are server-side; the
+  callback `takeOAuthFlow()`s it before anything else and a link only finishes in the
+  same account AND session. Expiry columns there are epoch milliseconds (compared as
+  numbers, not as text).
+- `limitBodies` (`middleware/body-limit.ts`) is the first middleware: 1 MB for every
+  route except `POST /api/v1/app/deploy`. A new route that needs a bigger body needs
+  its own streaming path, not a bigger global limit.
+- `auth/login-limit.ts` charges every password check to the lowercase username before
+  looking at the password (also for the Account page, key `pw:<name>`). `util/ip-key.ts`
+  `sourceKey()` counts IPv6 per /64; call it where a key is built, never on a scoped
+  key string (`2fa:` is itself a valid IPv6 group).
+- `ssoNeedsTotpStep`: whoever has TOTP gets the code step after SSO, unless the rule
+  covers them and "SSO counts" is on. Setting another account's sign-in address
+  (`POST /users/:id/email`) needs the acting admin's own 2FA code.
+
+### What the MCP client hands the model, and what it writes to disk (security series B)
+- A `read` token cannot read env values or the source download: `SENSITIVE_READS`
+  in `util/token-scopes.ts` (`GET /app/env`, `GET /app/source`) need `deploy`. A new
+  route that returns secrets or code goes in that set (and in `AUDITED_READS`).
+- `packages/mcp/src/tar.ts`: `.mcp.json`, `.npmrc`, `.env*` (not `.env.example`),
+  `*.pem`, extensionless `id_*`, and the folders `.claude`, `.ssh`, `.aws` are never
+  uploaded, whatever an ignore file says (`isSecretPath`); the home folder, `/` and
+  anything containing home are refused as `project_root` (`assertSafeProjectRoot`).
+- `runway_pull` goes through `pull.ts`: editor/agent config (`.claude`, `.cursor`,
+  `.vscode`, `.devcontainer`, `.husky`, `.git`, `.mcp.json`, `.envrc`, ...), links and
+  special files are not written, mode bits are masked, the download is capped
+  (`RUNWAY_MAX_PULL_MB`, 200) and the answer lists what was written and skipped.
+- Free-form text from an app or its build (logs, deploy error/`log_tail`, error bodies,
+  app descriptions, scan titles) goes through `untrusted.ts`: invisible characters out,
+  cut, wrapped in `<untrusted_text>` that the text cannot close. A new tool that returns
+  app output must use `fenceUntrusted` / `cleanDeep`, never `JSON.stringify(raw)`.
+
+### Infrastructure hardening (security series C)
+- BuildKit cache mounts are namespaced per app: `buildctlArgs` always passes
+  `build-arg:BUILDKIT_CACHE_MOUNT_NS=app-<id>` and `cacheNamespace` is a REQUIRED field of
+  `BuildOptions`. Never run a build without it, and never let a caller's build-args set it.
+- Expiry columns that hold ISO text (`sessions`, `preauth_sessions`) are compared with
+  `datetime(expires_at) > datetime('now')`, never as raw text: `'T'` sorts after `' '`, so a
+  raw comparison keeps a dead session alive until midnight UTC. New expiry columns: epoch
+  milliseconds as INTEGER (like `sso_sessions`).
+- `scripts/egress-rules.sh enable` installs a systemd unit (`runway-egress.service`) so the
+  rules survive reboots and Docker restarts; `install.sh` runs it for a NEW installation
+  (`FRESH_INSTALL`), not for an update. Options go into the unit's `ExecStart`, which runs as
+  root: they are validated as plain addresses, and a failed check inside `$(...)` must be
+  followed by `|| exit 1` (errexit does not reach into a command substitution).
+- Outbound requests to a URL somebody configured go through `util/pinned-fetch.ts`
+  (`pinnedFetch`), never a bare `fetch`: it checks the resolved addresses with
+  `assertSafeOutboundUrl` and connects to those same addresses, refuses redirects and bounds
+  the body. `isPrivateIp` judges IPv6 by its numbers (`util/ipv6.ts`), so every spelling and
+  every IPv4-in-IPv6 form gets the same answer. Not yet covered: the OAuth token endpoint
+  (provider URLs are fixed) and the skills importer (`skills/registry.ts`, admin only).
+- `scripts/backup-db.sh` runs under `umask 077` and sets 700 / 600 explicitly.
+
 ### Old names, scratch space, parallel deploys (security series E)
 - `app_old_names` (host PRIMARY KEY, app_id, mode) holds an app's old host names. They are
   NEVER in `apps.domain`/`custom_domain`: everything that derives hosts from those columns (DNS
