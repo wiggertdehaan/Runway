@@ -37,7 +37,7 @@ dashboard.
 
 | Scope | Lets the agent |
 |---|---|
-| `read` | list apps, read status, logs, scans and events |
+| `read` | list apps, read status, logs, scans and events (not env values or the source download) |
 | `deploy` | everything above, plus deploy, rebuild, rescan, configure, env, domain |
 | `admin` | administrator actions |
 

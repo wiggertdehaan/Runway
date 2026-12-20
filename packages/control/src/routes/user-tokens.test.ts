@@ -233,6 +233,22 @@ describe("scopes", () => {
     expect(startRebuildRun).not.toHaveBeenCalled();
   });
 
+  it("a read token cannot pull env values or the source (secrets need deploy)", async () => {
+    await call(t.aliceDeploy!, "PUT", "/app/env", { app: apps.alice1!.id, body: { env: { DB_PASSWORD: "hunter2-secret" } } });
+    for (const p of ["/app/env", "/app/source"]) {
+      const res = await call(t.aliceRead!, "GET", p, { app: apps.alice1!.id });
+      expect(res.status, p).toBe(403);
+      const text = await res.text();
+      expect(text).toContain("scope");
+      expect(text).not.toContain("hunter2-secret");
+    }
+    // the list of apps, the events and logs stay readable
+    expect((await call(t.aliceRead!, "GET", "/apps")).status).toBe(200);
+    expect((await call(t.aliceRead!, "GET", "/app/logs", { app: apps.alice1!.id })).status).not.toBe(403);
+    // and the deploy token still reads its own env
+    expect((await call(t.aliceDeploy!, "GET", "/app/env", { app: apps.alice1!.id })).status).toBe(200);
+  });
+
   it("a deploy token changes its own apps", async () => {
     const res = await call(t.aliceDeploy!, "PUT", "/app/env", { app: apps.alice1!.id, body: { env: { LOG: "debug" } } });
     expect(res.status).toBe(200);

@@ -48,7 +48,7 @@ const STATE_TAG: Record<TokenState, string> = {
 };
 
 const SCOPE_TEXT: Record<string, string> = {
-  read: "Read: look at your apps",
+  read: "Read: look at your apps (no env values or source)",
   deploy: "Deploy: read, plus change and deploy your apps",
   admin: "Admin: deploy, plus administrator actions",
 };
@@ -150,7 +150,7 @@ export function renderTokenTable(
 /** The form that makes a user token: label, scope, lifetime. */
 export function renderNewTokenForm(opts: { admin: boolean }): string {
   const scopes = [
-    ["read", "Read: look at my apps"],
+    ["read", "Read: look at my apps (no env values or source)"],
     ["deploy", "Deploy: read, plus change and deploy my apps"],
     ...(opts.admin ? [["admin", "Admin: deploy, plus administrator actions"]] : []),
   ] as Array<[string, string]>;
