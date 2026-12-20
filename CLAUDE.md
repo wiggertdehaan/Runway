@@ -848,6 +848,34 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
   The secret is returned once by Cloudflare and held 10 minutes in `util/key-reveal.ts`; it is
   never stored or audited.
 
+### Pages, sessions and tokens at rest (security series D)
+- **No inline JavaScript in pages.** Behaviour is a `data-` attribute handled by a delegated listener in
+  `ui/client.ts` (`data-confirm`, `data-copy`, `data-autosubmit`, `data-feature-toggle`,
+  `data-filter-apps`, `data-toggle-secret` + `data-url`, `data-toggle-target`). The CSP
+  (`middleware/security.ts`) allows scripts from `'self'` and the SHA-256 of the three fixed inline
+  scripts (`PREPAINT_JS`, `CLIENT_JS`, `PALETTE_JS`): no `unsafe-inline` for scripts, `object-src` and
+  `base-uri` `none`, `form-action` `'self'` plus the two sign-in providers (Chromium applies it to the
+  redirect after a submission, hence `redirectAfterLogin` in `routes/web.ts`: a return to `/sso/start`
+  after a sign-in FORM is answered with a page that sends the browser on). A test fails on any inline
+  handler in the main pages and on an inline script that is not hashed. A new inline script must be
+  added to `INLINE_SCRIPT_HASHES`; prefer a handler in `client.ts`.
+- Env VALUES are not in page HTML; "Show" fetches one (`GET /apps/:id/env/:key/value`, audited).
+- Usernames are `[A-Za-z0-9._-]{1,64}` (`util/username.ts`) for new accounts.
+- After a sign-in `return_to` is a relative path only (`safeReturn`); an app is reached through
+  `/sso/start`. Custom and generated names under the dashboard host are reserved.
+- Sessions are stored by KEY: `sessions.token` and the `parent_token` of `sso_sessions`/`sso_tickets` are
+  `sha256(cookie)` (`sessionKey` in `db/sessions.ts`). Code that has the cookie passes the raw value to
+  the `sessions.ts` functions; `createSsoSession` takes the key that `redeemSsoTicket` returns. Tests
+  that touch the table use `sessionKey(token)`. Pre-upgrade rows are converted in `migrate()`.
+- Changes made through dashboard forms are audited by `util/dashboard-audit.ts` (field names, env var
+  names, never values); a route that is not in its list needs its own `logAudit`.
+- A rename rewrites the app's route; build folders have a random suffix (`newBuildId`) and one app has
+  one deploy at a time (`appDeployLocks`). Trivy, Traefik and BuildKit are pinned by digest
+  (`image-pins.test.ts`); `install.sh` prints the commit and enforces `RUNWAY_COMMIT`.
+- MCP: `fenceLeaves` (`packages/mcp/src/untrusted.ts`) wraps every string a status, scan or config answer
+  carries, except our own words and plain-looking names; a tool that returns server data it does not
+  know the shape of must use it.
+
 ## Migrations
 
 `packages/control/src/db/index.ts` runs `migrate()` on startup. It

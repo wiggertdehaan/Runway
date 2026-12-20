@@ -2,7 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { AppConfig, RunwayClient, Runtime } from "./client.js";
 import { tarProjectDetailed } from "./tar.js";
-import { cleanDeep, cleanInline, fenceUntrusted } from "./untrusted.js";
+import { cleanDeep, cleanInline, fenceLeaves, fenceUntrusted } from "./untrusted.js";
 import { extractPulled, renderPullReport } from "./pull.js";
 import { EVENTS_USAGE, renderEventDetail, renderEventsPage } from "./events.js";
 import { maskSecrets, redactSecrets } from "./errors.js";
@@ -170,7 +170,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
     "Fetch the current Runway app configuration (name, runtime, domain, resource limits, and whether it has been configured yet). Call this before deploy to know what the server expects.",
     {},
     async (client) => {
-      const config = await client.getConfig();
+      const config = fenceLeaves(await client.getConfig());
       return {
         content: [{ type: "text", text: JSON.stringify(config, null, 2) }],
       };
@@ -462,7 +462,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
     "Fetch the most recent security scan report for the Runway app (vulnerabilities, secrets, Dockerfile misconfigurations). Useful after a blocked deploy or to audit the currently running image.",
     {},
     async (client) => {
-      const scan = await client.getLatestScan();
+      const scan = fenceLeaves(await client.getLatestScan());
       return {
         content: [{ type: "text", text: JSON.stringify(scan, null, 2) }],
       };
@@ -581,7 +581,7 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
     "Check the current deployment status of the Runway app (created, running, stopped).",
     {},
     async (client) => {
-      const status = await client.getStatus();
+      const status = fenceLeaves(await client.getStatus());
       return {
         content: [{ type: "text", text: JSON.stringify(status, null, 2) }],
       };
