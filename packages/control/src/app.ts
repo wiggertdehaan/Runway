@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { logger } from "hono/logger";
+import { limitBodies } from "./middleware/body-limit.js";
 import { securityHeaders } from "./middleware/security.js";
 import { verifyCsrf } from "./middleware/csrf.js";
 import { keepInternalRoutesOffTheDashboardHost } from "./middleware/internal-routes.js";
@@ -18,6 +19,8 @@ import { cfAccessRoutes } from "./routes/cf-access.js";
 
 export const app = new Hono();
 
+// First of all: no request body is read without a cap (the deploy upload has its own).
+app.use(limitBodies);
 app.use(logger());
 app.use(securityHeaders);
 // Optional (Cloudflare on): the dashboard host needs a valid Access JWT. No-op otherwise.

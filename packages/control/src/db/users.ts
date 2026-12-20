@@ -202,6 +202,8 @@ export async function setPassword(userId: string, password: string): Promise<voi
     password_hash,
     userId
   );
+  // A new password is a fresh start for the sign-in limit (auth/login-limit.ts).
+  db.prepare(`DELETE FROM login_attempts WHERE username = (SELECT lower(username) FROM users WHERE id = ?)`).run(userId);
 }
 
 export async function authenticate(

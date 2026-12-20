@@ -757,6 +757,28 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
   sidebars (`identity.test.ts` measures it); a custom colour is allowed and
   only gets a hint when it is faint.
 
+### Sign-in helper cookies, OAuth flows and limits (security series A)
+- Helper cookies (OAuth flow id, 2FA pre-auth marker, return path) go through
+  `readHostCookie` / `setHostCookie` / `deleteHostCookie` in `middleware/cookies.ts`:
+  `__Host-` over HTTPS, only the prefixed name is read there, never a Domain. Do not
+  set a new sign-in cookie with `setCookie` directly.
+- The OAuth flow lives in `oauth_flows` (`db/oauth-flows.ts`), one single-use row
+  behind the `runway_oauth` cookie. State, nonce, verifier, return path, the account
+  to link and the hash of the session that pressed "Link" are server-side; the
+  callback `takeOAuthFlow()`s it before anything else and a link only finishes in the
+  same account AND session. Expiry columns there are epoch milliseconds (compared as
+  numbers, not as text).
+- `limitBodies` (`middleware/body-limit.ts`) is the first middleware: 1 MB for every
+  route except `POST /api/v1/app/deploy`. A new route that needs a bigger body needs
+  its own streaming path, not a bigger global limit.
+- `auth/login-limit.ts` charges every password check to the lowercase username before
+  looking at the password (also for the Account page, key `pw:<name>`). `util/ip-key.ts`
+  `sourceKey()` counts IPv6 per /64; call it where a key is built, never on a scoped
+  key string (`2fa:` is itself a valid IPv6 group).
+- `ssoNeedsTotpStep`: whoever has TOTP gets the code step after SSO, unless the rule
+  covers them and "SSO counts" is on. Setting another account's sign-in address
+  (`POST /users/:id/email`) needs the acting admin's own 2FA code.
+
 ## Migrations
 
 `packages/control/src/db/index.ts` runs `migrate()` on startup. It

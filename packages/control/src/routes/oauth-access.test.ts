@@ -14,6 +14,7 @@ import { createUser, getUserByEmail, setUserEmail } from "../db/users.js";
 import { setSetting } from "../db/settings.js";
 import { addAccess } from "../db/oauth-access.js";
 import { createApp, updateApp } from "../db/apps.js";
+import { flowCookie } from "./oauth-test-util.js";
 
 const CSRF = "test-csrf-token";
 let adminTok = "";
@@ -56,12 +57,7 @@ async function callback(
       new Response(JSON.stringify({ id_token: jwt({ nonce: "N", ...claims }), access_token: "a" }), { status: 200 })
     )
   );
-  const cookie = [
-    "runway_oauth_state=S",
-    "runway_oauth_nonce=N",
-    "runway_oauth_pkce=V",
-    opts.returnTo !== undefined ? `runway_oauth_return=${encodeURIComponent(opts.returnTo)}` : "",
-  ].filter(Boolean).join("; ");
+  const cookie = flowCookie({ provider, returnTo: opts.returnTo });
   return app.request(`/auth/${provider}/callback?state=${opts.state ?? "S"}&code=C`, { headers: { cookie } });
 }
 const loc = (r: Response) => r.headers.get("location") ?? "";
@@ -192,7 +188,8 @@ describe("where you land after login (S17)", () => {
     expect(r.status).toBe(302);
     const c = r.headers.get("set-cookie") ?? "";
     expect(c).not.toContain("evil.example");
-    expect(c).toMatch(/runway_oauth_return=%2F|runway_oauth_return=\//);
+    // The return path lives server-side, already sanitised.
+    expect(db.prepare("SELECT return_to FROM oauth_flows ORDER BY rowid DESC LIMIT 1").get()).toEqual({ return_to: "/" });
   });
   it("does not hand an outside return_to to the OAuth buttons on the login page", async () => {
     const html = await (await app.request("/login?return_to=" + encodeURIComponent("https://evil.example/"))).text();
