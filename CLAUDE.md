@@ -780,6 +780,13 @@ the 2FA page has its own key (`2fa:<ip>`) so the password step cannot wipe it.
   the data volume, never `tmpdir()` (RAM). `deploy/slots.ts` limits parallel deploys; an upload
   past `RUNWAY_MAX_QUEUED_DEPLOYS` gets 429.
 - `assertSafeHostConfig` is an allowlist (`ALLOWED_HOSTCONFIG_KEYS`).
+- Option "API and MCP only with a Cloudflare service token" (`cf_api_service_token_id`, off by
+  default): `dashboardAccessSpecs(host, policy, tokenId)` turns the "(api)" bypass into a
+  `service` (Cloudflare `non_identity`) policy for `/api/v1` and `/mcp` plus a "(docs)" bypass for
+  `/llms.txt`; `cfAccessGuard` then verifies the "(api)" application's JWT on those paths, but
+  only once reconcile has set `cf_api_service_applied` (no lockout while Cloudflare catches up).
+  The secret is returned once by Cloudflare and held 10 minutes in `util/key-reveal.ts`; it is
+  never stored or audited.
 
 ## Migrations
 

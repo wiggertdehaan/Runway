@@ -38,7 +38,10 @@ export type SettingKey =
   | "cf_origin_locked"
   | "cf_allowed_idps"
   | "cf_tunnel_id"
-  | "cf_tunnel_token";
+  | "cf_tunnel_token"
+  | "cf_api_service_token_id"
+  | "cf_api_service_token_client_id"
+  | "cf_api_service_applied";
 
 export function getSetting(key: SettingKey): string | undefined {
   const row = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as

@@ -194,6 +194,21 @@ install the unit that `persist` prints. After `apply`, check from an app contain
 that DNS and the internet still work and that the metadata address does not answer.
 The rules cover IPv4. `RUNWAY_EGRESS=1` on the installer does the `apply` for you.
 
+## API and MCP only with a Cloudflare service token (optional)
+
+With Cloudflare on, `/api/v1`, `/mcp` and `/llms.txt` sit outside the browser login (they have
+their own Runway token check), so claude.ai connectors and agents work. **Settings → Cloudflare
+→ API and MCP only with a Cloudflare service token** (off by default) closes that gap: Runway
+creates a service token in your Cloudflare account, `/api/v1` and `/mcp` move behind Access with
+a policy that only lets in requests carrying it (`CF-Access-Client-Id` and
+`CF-Access-Client-Secret`), and `/llms.txt` stays public. The Runway token stays required on top.
+The secret is shown once on the settings page (kept in memory for ten minutes, never stored).
+**New token** replaces it, **Turn off** deletes it and puts the bypass back. Runway starts
+demanding the token only once Cloudflare really has the new policy, so enabling it never leaves a
+gap. The API token needs the right to edit Access service tokens. Clients that cannot send extra
+headers (some hosted connectors) stop working while the option is on, which is why it is off by
+default.
+
 ## Old names of an app
 
 An app that moved to another name (a new domain, a move to Cloudflare) can keep its

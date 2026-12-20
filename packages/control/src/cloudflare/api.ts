@@ -37,7 +37,10 @@ export interface CfAccessSpec {
   name: string;
   /** Hostnames and host+path destinations, e.g. "runway.x.app" or "runway.x.app/api/v1". */
   destinations: string[];
-  decision: "allow" | "bypass";
+  /** allow: e-mail domains log in; bypass: nobody is asked; service: only a request carrying the Cloudflare service token. */
+  decision: "allow" | "bypass" | "service";
+  /** For service: the Cloudflare id of the service token the policy lets in. */
+  serviceTokenId?: string;
   /** For allow: who may in. Ignored for bypass (everyone). */
   emailDomains: string[];
   /** Identity providers (ids) offered at login. Empty = all that are enabled. */
@@ -52,6 +55,16 @@ export interface CfAccessApp {
 }
 
 export const ACCESS_NAME_PREFIX = "runway: ";
+
+/** A Cloudflare Access service token. The secret exists only in the answer to its creation. */
+export interface CfServiceToken {
+  id: string;
+  clientId: string;
+}
+export interface CfCreatedServiceToken extends CfServiceToken {
+  clientSecret: string;
+}
+export const SERVICE_TOKEN_NAME = "runway: API and MCP";
 
 export interface CfTunnel {
   id: string;
@@ -82,6 +95,9 @@ export interface CloudflareApi {
   createAccessApp(spec: CfAccessSpec): Promise<CfAccessApp>;
   updateAccessApp(id: string, spec: CfAccessSpec): Promise<CfAccessApp>;
   deleteAccessApp(id: string): Promise<void>;
+  /** A new Access service token for the API and MCP paths (the secret is returned once). */
+  createServiceToken(name: string): Promise<CfCreatedServiceToken>;
+  deleteServiceToken(id: string): Promise<void>;
   /** Replace the ingress rules of a remotely-managed tunnel. */
   putTunnelIngress(tunnelId: string, ingress: CfIngressRule[]): Promise<void>;
 }
@@ -92,6 +108,24 @@ const BASE = "https://api.cloudflare.com/client/v4";
 
 /** Request body for an Access application with one inline policy. */
 export function accessBody(spec: CfAccessSpec): Record<string, unknown> {
+  if (spec.decision === "service") {
+    if (!spec.serviceTokenId) throw new Error("A service policy needs a service token id");
+    return {
+      name: spec.name,
+      type: "self_hosted",
+      destinations: spec.destinations.map((uri) => ({ type: "public", uri })),
+      session_duration: "24h",
+      app_launcher_visible: false,
+      policies: [
+        {
+          name: "Runway: API service token",
+          decision: "non_identity",
+          precedence: 1,
+          include: [{ service_token: { token_id: spec.serviceTokenId } }],
+        },
+      ],
+    };
+  }
   const allow = spec.decision === "allow";
   return {
     name: spec.name,
@@ -256,6 +290,16 @@ export function createCloudflareApi(
     },
     async deleteAccessApp(id) {
       await call(`/accounts/${acct()}/access/apps/${encodeURIComponent(id)}`, { method: "DELETE" });
+    },
+    async createServiceToken(name) {
+      const r = await call<{ id: string; client_id: string; client_secret: string }>(`/accounts/${acct()}/access/service_tokens`, {
+        method: "POST",
+        body: JSON.stringify({ name, duration: "8760h" }),
+      });
+      return { id: r.result.id, clientId: r.result.client_id, clientSecret: r.result.client_secret };
+    },
+    async deleteServiceToken(id) {
+      await call(`/accounts/${acct()}/access/service_tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
     },
   };
 }

@@ -16,16 +16,33 @@ export interface AccessPolicyInput {
   allowedIdps: string[];
 }
 
+/** The paths that stay behind a Cloudflare service token while that option is on (llms.txt stays public). */
+export const API_SERVICE_PATHS = ["/api/v1", "/mcp"] as const;
+export const DOCS_PATHS = ["/llms.txt"] as const;
+
 /**
  * The Access applications of the dashboard: one that lets in the allowed
  * e-mail domains, and one that leaves the token-guarded API paths (REST, MCP,
  * llms.txt) alone. Access picks the most specific path, so the second wins on
  * its paths. Those paths keep their own Bearer-token checks and rate limits.
+ *
+ * With `apiServiceTokenId` (an instance option, off by default) /api/v1 and /mcp are NOT
+ * bypassed: they sit behind Access with a policy that only lets in requests carrying that
+ * service token (CF-Access-Client-Id / -Secret). The Runway token stays required on top.
+ * Only llms.txt, the public instructions, stays open.
  */
-export function dashboardAccessSpecs(host: string, policy: AccessPolicyInput): CfAccessSpec[] {
+export function dashboardAccessSpecs(host: string, policy: AccessPolicyInput, apiServiceTokenId?: string): CfAccessSpec[] {
   const h = host.toLowerCase();
+  const main: CfAccessSpec = { name: accessName(h), destinations: [h], decision: "allow", emailDomains: policy.emailDomains, allowedIdps: policy.allowedIdps };
+  if (apiServiceTokenId) {
+    return [
+      main,
+      { name: accessName(h, " (api)"), destinations: API_SERVICE_PATHS.map((p) => `${h}${p}`), decision: "service", serviceTokenId: apiServiceTokenId, emailDomains: [], allowedIdps: [] },
+      { name: accessName(h, " (docs)"), destinations: DOCS_PATHS.map((p) => `${h}${p}`), decision: "bypass", emailDomains: [], allowedIdps: [] },
+    ];
+  }
   return [
-    { name: accessName(h), destinations: [h], decision: "allow", emailDomains: policy.emailDomains, allowedIdps: policy.allowedIdps },
+    main,
     { name: accessName(h, " (api)"), destinations: DASHBOARD_BYPASS_PATHS.map((p) => `${h}${p}`), decision: "bypass", emailDomains: [], allowedIdps: [] },
   ];
 }
@@ -35,6 +52,7 @@ export function specHash(spec: CfAccessSpec): string {
     n: spec.name,
     d: [...spec.destinations].sort(),
     k: spec.decision,
+    t: spec.serviceTokenId ?? "",
     e: [...spec.emailDomains].sort(),
     i: [...spec.allowedIdps].sort(),
   };

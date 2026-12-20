@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { SERVICE_TOKEN_NAME } from "../cloudflare/api.js";
+import { routesChanged } from "../cloudflare/trigger.js";
 import { renderOldNamesCard, renderOldNamesOverview } from "../ui/old-names.js";
 import { listOldNames, listOldNamesForApp } from "../db/old-names.js";
 import { OLD_NAME_MESSAGES, canServeOldNames, currentCf, primaryHost } from "../util/old-names.js";
@@ -3291,7 +3293,19 @@ webRoutes.get("/settings", (c) => {
             </details>
           </div>
 
-          ${renderCloudflareCard(getCfConfig(), { error: cfErrorFromQuery(error), test: c.req.query("cf_test") ? cfTestText(c.req.query("cf_test")!) : null })}
+          ${renderCloudflareCard(getCfConfig(), {
+            error: cfErrorFromQuery(error),
+            test: c.req.query("cf_test") ? cfTestText(c.req.query("cf_test")!) : null,
+            serviceToken: (() => {
+              const raw = peekKey(CF_SERVICE_REVEAL, user.id);
+              const [clientId, secret] = raw ? raw.split("\n") : [];
+              return {
+                on: !!getSetting("cf_api_service_token_id"),
+                clientId: getSetting("cf_api_service_token_client_id") || undefined,
+                reveal: clientId && secret ? { clientId, secret } : null,
+              };
+            })(),
+          })}
         </div>
       </div>
     `,
@@ -3337,6 +3351,45 @@ webRoutes.post("/settings/cloudflare", async (c) => {
     logAudit(user.id, user.username, "cloudflare_settings_changed", { detail: res.changed.join(", ") });
   }
   return c.redirect("/settings?saved=1#cloudflare");
+});
+
+const CF_SERVICE_REVEAL = "cf-api-service-token";
+
+/**
+ * "API and MCP only with a Cloudflare service token" (off by default). On: a service token is
+ * made in Cloudflare (its secret is shown once, kept in memory ten minutes), /api/v1 and /mcp
+ * move from a bypass to a service-token policy at the next sync. Off: the token is deleted and
+ * the paths go back to the bypass. The Runway token is required either way.
+ */
+webRoutes.post("/settings/cloudflare/api-service-token", async (c) => {
+  const user = c.get("user");
+  const body = await c.req.parseBody();
+  const action = String(body["action"] ?? "");
+  const api = cloudflareApiForInstance();
+  if (!isCfEnabled() || !api) return c.redirect("/settings?error=cf_service_off#cloudflare");
+  const oldId = getSetting("cf_api_service_token_id");
+  try {
+    if (action === "on" || action === "rotate") {
+      const t = await api.createServiceToken(SERVICE_TOKEN_NAME);
+      setSetting("cf_api_service_token_id", t.id);
+      setSetting("cf_api_service_token_client_id", t.clientId);
+      if (oldId) await api.deleteServiceToken(oldId).catch(() => undefined);
+      rememberKey(CF_SERVICE_REVEAL, user.id, `${t.clientId}\n${t.clientSecret}`);
+      logAudit(user.id, user.username, action === "on" ? "cloudflare_api_service_token_on" : "cloudflare_api_service_token_rotated", { detail: `client_id=${t.clientId}` });
+    } else if (action === "off") {
+      if (oldId) await api.deleteServiceToken(oldId).catch(() => undefined);
+      deleteSetting("cf_api_service_token_id");
+      deleteSetting("cf_api_service_token_client_id");
+      forgetKey(CF_SERVICE_REVEAL);
+      logAudit(user.id, user.username, "cloudflare_api_service_token_off");
+    } else {
+      return c.redirect("/settings#cloudflare");
+    }
+  } catch {
+    return c.redirect("/settings?error=cf_service_api#cloudflare");
+  }
+  routesChanged(); // reconcile: the Access policy of /api/v1 and /mcp follows
+  return c.redirect("/settings?saved=1#cloudflare-api-token");
 });
 
 webRoutes.post("/settings/cloudflare/test", async (c) => {

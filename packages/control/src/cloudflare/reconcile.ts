@@ -1,4 +1,5 @@
 import { getSetting } from "../db/settings.js";
+import { deleteSetting, setSetting } from "../db/settings.js";
 import { listApps } from "../db/apps.js";
 import type { CloudflareApi } from "./api.js";
 import { CLOUDFLARED_CONTAINER, INTERNAL_NETWORK, cloudflaredImage, ensureCloudflared, type CloudflaredDocker, type CloudflaredOutcome } from "./cloudflared.js";
@@ -21,6 +22,8 @@ export interface ReconcileInput {
   image?: string;
   /** Rewrites the routes of apps whose Access check changed; injected so tests need no gateway directory. */
   refreshRoutes?: () => Promise<string[]>;
+  /** Set while "API and MCP only with a Cloudflare service token" is on: the id of that token. */
+  apiServiceTokenId?: string;
   /** Who gets through Access (from the settings). */
   access: { emailDomains: string[]; allowedIdps: string[] };
 }
@@ -62,7 +65,7 @@ export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileR
   }
   try {
     // The dashboard always sits behind Access once Cloudflare is on (no toggle: it is the control plane).
-    const specs = i.dashboardHost && desiredHosts({ dashboardHost: i.dashboardHost, apps: [] }, i.domains).length > 0 ? dashboardAccessSpecs(i.dashboardHost, i.access) : [];
+    const specs = i.dashboardHost && desiredHosts({ dashboardHost: i.dashboardHost, apps: [] }, i.domains).length > 0 ? dashboardAccessSpecs(i.dashboardHost, i.access, i.apiServiceTokenId) : [];
     // Every app is behind Access unless it was made public on purpose.
     for (const a of i.apps) {
       if (a.status === "quarantined") continue;
@@ -71,6 +74,13 @@ export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileR
     }
     res.access = await syncAccess(i.api, specs, i.domains);
     for (const f of res.access.failed) res.errors.push(`access ${f.name}: ${f.message}`);
+    // The guard only starts demanding the service token on /api/v1 and /mcp once Cloudflare
+    // really has the policy (until then those paths still answer without it, not a lockout).
+    if (i.apiServiceTokenId) {
+      if (res.access.failed.length === 0) setSetting("cf_api_service_applied", "1");
+    } else {
+      deleteSetting("cf_api_service_applied");
+    }
   } catch (err) {
     res.errors.push(`access: ${msg(err)}`);
   }
@@ -109,6 +119,7 @@ export async function reconcileInstance(docker: CloudflaredDocker): Promise<Reco
     tunnelId,
     tunnelToken,
     access: { emailDomains: getCfConfig().allowedEmailDomains, allowedIdps: getCfConfig().allowedIdps },
+    apiServiceTokenId: getSetting("cf_api_service_token_id") || undefined,
     refreshRoutes: refreshCfAccessRoutes,
   });
 }
