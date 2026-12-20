@@ -1,5 +1,6 @@
 import { getApp, listApps } from "../db/apps.js";
-import { listOldNames, listOldNamesForApp } from "../db/old-names.js";
+import { listOldDashboardNames, listOldNames, listOldNamesForApp } from "../db/old-names.js";
+import { normalizeHost } from "../db/domain-index.js";
 import { currentCf, effectiveMode, primaryHost, redirectorWanted } from "../util/old-names.js";
 import type { RedirectEntry } from "./redirects.js";
 
@@ -39,6 +40,12 @@ export function computeOldNamePlan(): OldNamePlan {
     } else {
       plan.redirects.push({ host: n.host, target });
     }
+  }
+  // Old names of the dashboard itself: always a redirect, to the dashboard's current host.
+  const dash = normalizeHost(process.env.DASHBOARD_DOMAIN ?? "");
+  for (const n of listOldDashboardNames()) {
+    plan.anyNames = true;
+    if (dash && n.host !== dash) plan.redirects.push({ host: n.host, target: dash });
   }
   plan.useRedirector = redirectorWanted(cf, plan.anyNames);
   return plan;

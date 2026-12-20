@@ -6,8 +6,9 @@ import { USERNAME_HINT, isValidUsername } from "../util/username.js";
 import { SERVICE_TOKEN_NAME } from "../cloudflare/api.js";
 import { routesChanged } from "../cloudflare/trigger.js";
 import { renderOldNamesCard, renderOldNamesOverview } from "../ui/old-names.js";
-import { listOldNames, listOldNamesForApp } from "../db/old-names.js";
-import { OLD_NAME_MESSAGES, canServeOldNames, currentCf, primaryHost } from "../util/old-names.js";
+import { addOldDashboardName, listOldDashboardNames, listOldNames, listOldNamesForApp, removeOldDashboardName } from "../db/old-names.js";
+import { OLD_DASHBOARD_MESSAGES, OLD_NAME_MESSAGES, canServeOldNames, currentCf, primaryHost, validateOldDashboardName } from "../util/old-names.js";
+import { MOVE_PROBLEM_TEXT, applyBaseMove, planBaseMove } from "../deploy/base-migration.js";
 import { computeOldNamePlan, servedOldNamesFor } from "../deploy/old-names-plan.js";
 import { deleteOldName, saveOldName } from "../deploy/old-names-actions.js";
 import { syncOldNames } from "../deploy/old-names-sync.js";
@@ -272,6 +273,7 @@ import {
 import { identityErrorFromQuery, renderInstanceCard, renderMark } from "../ui/instance-card.js";
 import { cfErrorFromQuery, renderCloudflareCard } from "../ui/cloudflare-card.js";
 import { DOMAIN_ERRORS, renderDomainsPage } from "../ui/domains.js";
+import { baseDomainZone } from "../cloudflare/domains.js";
 import { renderAppAccessCard } from "../ui/app-access.js";
 import { parseEmailDomains } from "../cloudflare/config.js";
 import { addCfDomain, getCfDomain, listCfDomains, parseRoles, removeCfDomain, setCfDomainRoles } from "../cloudflare/domains.js";
@@ -3228,6 +3230,11 @@ webRoutes.get("/settings", async (c) => {
                 <button type="submit">Save</button>
               </div>
             </form>
+            ${(() => {
+              const z = baseDomain ? cfManagedBase(baseDomain) : null;
+              if (!z) return "";
+              return `<p class="hint" style="margin:0.75rem 0 0"><span class="badge badge-ok">Cloudflare</span> <code>${escapeHtml(baseDomain)}</code> is in the zone <code>${escapeHtml(z.name)}</code>, which Runway manages through its tunnel: it creates the DNS records itself, so no wildcard A record is needed. Status and records are on <a href="/domains">Domains</a>.</p>`;
+            })()}
           </div>
 
           ${renderInstanceCard(getInstanceIdentity(), identityErrorFromQuery(error))}
@@ -3539,6 +3546,10 @@ webRoutes.get("/domains", async (c) => {
           }
         })(),
         actions,
+        move: planBaseMove(),
+        moveProblemText: MOVE_PROBLEM_TEXT,
+        dashboardHost: process.env.DASHBOARD_DOMAIN ?? "",
+        oldDashboardNames: listOldDashboardNames().map((n) => n.host),
         baseDomain: getSetting("base_domain") ?? "",
         originLocked: getCfConfig().originLocked,
         portsWarning: portsClosedWarning(getCfConfig().originLocked, await checkGatewayPorts()),
@@ -3552,7 +3563,7 @@ webRoutes.get("/domains", async (c) => {
           cfEnabled: isCfEnabled(),
           originLocked: getCfConfig().originLocked,
         }),
-        flash: { saved: !!q("saved"), error: DOMAIN_ERRORS[q("error") ?? ""] ?? null, sync: q("sync") ? `DNS synced: ${Number(q("sync")) || 0} change(s).` : null, apiError },
+        flash: { saved: !!q("saved"), moved: q("moved") ? { moved: Number(q("moved")) || 0, skipped: Number(q("skipped")) || 0 } : null, error: DOMAIN_ERRORS[q("error") ?? ""] ?? (q("error")?.startsWith("od_") ? (OLD_DASHBOARD_MESSAGES[q("error")!.slice(3)] ?? null) : null), sync: q("sync") ? `DNS synced: ${Number(q("sync")) || 0} change(s).` : null, apiError },
       }),
       { username: user.username, userId: user.id, csrf: csrfField(c), isAdmin: true }
     )
@@ -3630,6 +3641,43 @@ webRoutes.post("/domains/:zoneId/roles", async (c) => {
   return c.redirect("/domains?saved=1#domains");
 });
 
+/** Move the generated names of existing apps to the base domain; the old names become 301s. Re-planned here, never trusted from the form. */
+webRoutes.post("/domains/move-apps", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const r = await applyBaseMove({ id: user.id, username: user.username });
+  logAudit(user.id, user.username, "apps_moved_to_base_domain", { detail: `${r.moved.length} moved, ${r.skipped.length} skipped` });
+  return c.redirect(`/domains?moved=${r.moved.length}&skipped=${r.skipped.length}#move`);
+});
+
+webRoutes.post("/domains/old-dashboard-names", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const body = await c.req.parseBody();
+  const check = validateOldDashboardName(typeof body["host"] === "string" ? body["host"] : "");
+  if (!check.ok) return c.redirect(`/domains?error=od_${check.error}#old-dashboard`);
+  try {
+    addOldDashboardName(check.host);
+  } catch {
+    return c.redirect("/domains?error=od_conflict#old-dashboard");
+  }
+  logAudit(user.id, user.username, "old_dashboard_name_added", { detail: check.host });
+  await syncOldNames();
+  return c.redirect("/domains?saved=1#old-dashboard");
+});
+
+webRoutes.post("/domains/old-dashboard-names/delete", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const body = await c.req.parseBody();
+  const host = typeof body["host"] === "string" ? body["host"].toLowerCase() : "";
+  if (host && removeOldDashboardName(host)) {
+    logAudit(user.id, user.username, "old_dashboard_name_removed", { detail: host });
+    await syncOldNames();
+  }
+  return c.redirect("/domains?saved=1#old-dashboard");
+});
+
 webRoutes.post("/domains/:zoneId/base", async (c) => {
   if (!isCfEnabled()) return c.redirect("/");
   const user = c.get("user");
@@ -3665,6 +3713,12 @@ webRoutes.post("/domains/:zoneId/remove", async (c) => {
   return c.redirect("/domains?saved=1#domains");
 });
 
+/** The managed zone when this base domain is handled through Cloudflare (on, tunnel made, zone with App base), else null. */
+function cfManagedBase(base: string) {
+  if (!isCfEnabled() || !getTunnelId()) return null;
+  return baseDomainZone(base, listCfDomains());
+}
+
 webRoutes.post("/settings", async (c) => {
   const body = await c.req.parseBody();
   const input = (body["base_domain"] as string | undefined) ?? "";
@@ -3680,6 +3734,8 @@ webRoutes.post("/settings", async (c) => {
 
   setSetting("base_domain", normalized);
 
+  // A base domain in a zone Cloudflare manages (with a tunnel) gets its records from Runway itself: no wildcard A record to ask for.
+  if (cfManagedBase(normalized)) return c.redirect("/settings?saved=1#domain");
   const dns = await checkWildcardDns(normalized);
   if (!dns.ok) {
     return c.redirect(`/settings?saved=1&dns_warning=${encodeURIComponent(dns.message)}`);

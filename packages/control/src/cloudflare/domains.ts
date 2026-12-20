@@ -65,3 +65,10 @@ export function domainForHost(host: string, domains: CfDomain[]): CfDomain | und
   }
   return best;
 }
+
+/** The managed zone that holds the base domain with the "App base" role, or null. Pure. */
+export function baseDomainZone(baseDomain: string, domains: CfDomain[]): CfDomain | null {
+  const b = baseDomain.trim().toLowerCase();
+  if (!b) return null;
+  return domains.find((d) => d.roles.includes("apps") && (b === d.name || b.endsWith(`.${d.name}`))) ?? null;
+}
