@@ -37,6 +37,7 @@ const APP_VERSION = (() => {
 })();
 import { getAppByDomain, listApps, createApp, deleteApp, deletedAppsVisibleTo, getApp, ownerUsernameOf, setAppOwner, type App } from "../db/apps.js";
 import { getEnvVars, setEnvVars, deleteEnvVar } from "../db/env.js";
+import { checkEnvLimits } from "../util/env-limits.js";
 import { getVolumes, setVolumes, deleteVolume } from "../db/volumes.js";
 import {
   createDevToken,
@@ -2617,6 +2618,8 @@ webRoutes.post("/apps/:id/env", async (c) => {
   const key = (body["key"] as string | undefined)?.trim();
   const value = body["value"] as string | undefined;
   if (key && /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && value !== undefined) {
+    const tooBig = checkEnvLimits(getEnvVars(app.id), { [key]: value });
+    if (tooBig) return c.text(tooBig, 400);
     setEnvVars(app.id, { [key]: value });
   }
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1`);

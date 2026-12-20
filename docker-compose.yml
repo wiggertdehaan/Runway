@@ -107,6 +107,9 @@ services:
       dockerfile: packages/control/Dockerfile
     container_name: runway-control
     restart: unless-stopped
+    # A ceiling so a runaway request or scan cannot take the whole host down
+    # with it. Raise it on a server that deploys very large uploads.
+    mem_limit: ${RUNWAY_CONTROL_MEM_LIMIT:-2g}
     depends_on:
       - gateway
       - buildkit
@@ -145,6 +148,8 @@ services:
       # basic-auth lockout and flood guard to find the visitor's address. 0 = the connection's
       # own address (right when visitors reach Traefik directly).
       - RUNWAY_PROXY_DEPTH=${RUNWAY_PROXY_DEPTH:-}
+      # Largest request body control reads (bytes, default 1 MB). The deploy upload has its own limit.
+      - RUNWAY_BODY_LIMIT_BYTES=${RUNWAY_BODY_LIMIT_BYTES:-}
       - RUNWAY_HARDENING=${RUNWAY_HARDENING:-}
       - RUNWAY_PIDS_LIMIT=${RUNWAY_PIDS_LIMIT:-}
       # Rate limits per API key / MCP token (S21). Empty = built-in default.
