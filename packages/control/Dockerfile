@@ -37,7 +37,9 @@ COPY --from=build /app /app
 # Trivy scans uploaded source (secrets, misconfig) and built images
 # (vulns). Pinned to a specific release — bump deliberately, the DB
 # schema occasionally changes.
-COPY --from=aquasec/trivy:0.60.0 /usr/local/bin/trivy /usr/local/bin/trivy
+# Pinned by release and by the digest of the multi-arch index (a tag can be moved). To bump: check the
+# digest with `docker buildx imagetools inspect aquasec/trivy:<tag>` and change both.
+COPY --from=aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 /usr/local/bin/trivy /usr/local/bin/trivy
 
 # NOTE: control still runs as root because it talks to the host
 # Docker socket for container lifecycle (run/stop/logs/stats).

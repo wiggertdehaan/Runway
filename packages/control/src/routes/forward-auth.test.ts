@@ -5,6 +5,7 @@
  * from the dashboard session, which an app host never receives.
  */
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { sessionKey } from "../db/sessions.js";
 import { app } from "../app.js";
 import { db, migrate } from "../db/index.js";
 import { createApp, updateApp } from "../db/apps.js";
@@ -182,7 +183,7 @@ describe("app cookie is bound to its host and to the dashboard session", () => {
   it("dies when the dashboard session expires", async () => {
     const own = createSession(samId).token;
     const t = await signInOn(HOST, own);
-    db.prepare("UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE token = ?").run(own);
+    db.prepare("UPDATE sessions SET expires_at = '2000-01-01T00:00:00.000Z' WHERE token = ?").run(sessionKey(own));
     expect((await verify(HOST, ssoCookie(t))).status).toBe(302);
   });
 
@@ -348,7 +349,7 @@ describe("dashboard session cookie is host-only", () => {
     });
     expect(r.status).toBe(302);
     expect(r.headers.getSetCookie().join("\n")).toMatch(/__Host-runway_session=;[^\n]*Max-Age=0/i);
-    expect(db.prepare("SELECT 1 FROM sessions WHERE token = ?").get(own)).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM sessions WHERE token = ?").get(sessionKey(own))).toBeUndefined();
   });
 });
 

@@ -33,8 +33,10 @@ export function validateCustomDomain(
     return { ok: false, error: "format" };
   }
 
-  const dashboardDomain = (process.env.DASHBOARD_DOMAIN ?? "").toLowerCase();
-  if (dashboardDomain && trimmed === dashboardDomain) {
+  // The dashboard's own name AND everything below it: a custom domain under the dashboard host
+  // would sit in the dashboard's cookie scope and could pose as part of the control plane.
+  const dashboardDomain = normalizeHost(process.env.DASHBOARD_DOMAIN ?? "");
+  if (dashboardDomain && (trimmed === dashboardDomain || trimmed.endsWith(`.${dashboardDomain}`))) {
     return { ok: false, error: "reserved" };
   }
 
@@ -68,7 +70,7 @@ export function checkGeneratedDomain(
 ): GeneratedDomainError | null {
   const host = normalizeHost(domain);
   const dashboardDomain = normalizeHost(process.env.DASHBOARD_DOMAIN ?? "");
-  if (dashboardDomain && host === dashboardDomain) return "reserved";
+  if (dashboardDomain && (host === dashboardDomain || host.endsWith(`.${dashboardDomain}`))) return "reserved";
   if (isDomainTaken(host, appId)) return "conflict";
   return null;
 }

@@ -1,11 +1,21 @@
 import { randomBytes } from "node:crypto";
 import { db } from "./index.js";
 import type { User } from "./users.js";
-import { deleteSsoForSession, deleteSsoForUser, deleteExpiredSso } from "./sso-sessions.js";
+import { deleteSsoForSession, deleteSsoForUser, deleteExpiredSso, hashToken } from "./sso-sessions.js";
 
 const SESSION_TTL_DAYS = 30;
 
+/**
+ * The key a session is stored under: the SHA-256 of the cookie value. A copy of the database (a backup,
+ * a volume) holds no cookie that can be put in a browser. The cookie value itself exists only in the
+ * browser and, for the moment of sign-in, in the `Session` that createSession returns.
+ */
+export function sessionKey(token: string): string {
+  return hashToken(token);
+}
+
 export interface Session {
+  /** The cookie value. Not what the database holds (see sessionKey). */
   token: string;
   user_id: string;
   expires_at: string;
@@ -25,7 +35,7 @@ export function createSession(userId: string, opts: { viaSso?: boolean } = {}): 
 
   db.prepare(
     `INSERT INTO sessions (token, user_id, expires_at, via_sso) VALUES (?, ?, ?, ?)`
-  ).run(token, userId, expiresAt, opts.viaSso ? 1 : 0);
+  ).run(sessionKey(token), userId, expiresAt, opts.viaSso ? 1 : 0);
 
   return {
     token,
@@ -43,7 +53,7 @@ export function getSessionUser(token: string): User | undefined {
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ? AND datetime(s.expires_at) > datetime('now')`
     )
-    .get(token) as unknown as User | undefined;
+    .get(sessionKey(token)) as unknown as User | undefined;
   return row;
 }
 
@@ -56,7 +66,7 @@ export function getSessionContext(token: string): { user: User; viaSso: boolean 
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ? AND datetime(s.expires_at) > datetime('now')`
     )
-    .get(token) as unknown as (User & { __via_sso: number }) | undefined;
+    .get(sessionKey(token)) as unknown as (User & { __via_sso: number }) | undefined;
   if (!row) return undefined;
   const { __via_sso, ...user } = row;
   return { user: user as User, viaSso: __via_sso === 1 };
@@ -65,7 +75,7 @@ export function getSessionContext(token: string): { user: User; viaSso: boolean 
 export function deleteSession(token: string): void {
   // The app sign-ins that came out of this session go with it.
   deleteSsoForSession(token);
-  db.prepare(`DELETE FROM sessions WHERE token = ?`).run(token);
+  db.prepare(`DELETE FROM sessions WHERE token = ?`).run(sessionKey(token));
 }
 
 export function deleteAllUserSessions(userId: string): void {

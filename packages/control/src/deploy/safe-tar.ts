@@ -95,9 +95,14 @@ function isAbsolute(p: string): boolean {
   return p.startsWith("/") || p.startsWith("\\") || /^[a-zA-Z]:[\\/]/.test(p);
 }
 
-/** Path segments, treating `\` like `/` so a Windows-style `..\` cannot slip by. */
+/**
+ * Path segments. A member name with a backslash is refused before this is called: on Linux `a\b\c` is ONE
+ * file name in the root, but a check that counted `\` as a separator saw three folders, so a link such as
+ * `a\b\c -> ../..` passed the depth check while really sitting in the root (the unpacker still refused it,
+ * which made it the only line of defence). Depth is therefore counted on `/` alone, the way the file system does.
+ */
 function segments(p: string): string[] {
-  return p.split(/[\\/]/).filter((s) => s !== "" && s !== ".");
+  return p.split("/").filter((s) => s !== "" && s !== ".");
 }
 
 /**
@@ -125,6 +130,9 @@ export function checkEntry(entry: EntryInfo, stats: TarStats, limits: TarLimits)
   }
   if (p.length > limits.maxPathLength) {
     throw new UnsafeTarError("path", `"${name}" has a path longer than ${limits.maxPathLength} characters.`);
+  }
+  if (p.includes("\\")) {
+    throw new UnsafeTarError("path", `"${name}" has a backslash in its name; rename it before uploading.`);
   }
   if (isAbsolute(p)) {
     throw new UnsafeTarError("path", `"${name}" is an absolute path.`);
@@ -160,13 +168,16 @@ function checkSymlink(entry: EntryInfo, entryParts: string[], limits: TarLimits)
   if (target.length === 0 || hasUnsafeChars(target) || target.length > limits.maxPathLength) {
     throw new UnsafeTarError("link", `The symlink "${name}" has an invalid target.`);
   }
+  if (target.includes("\\")) {
+    throw new UnsafeTarError("link", `The symlink "${name}" has a backslash in its target.`);
+  }
   if (isAbsolute(target)) {
     throw new UnsafeTarError("link", `The symlink "${name}" points to an absolute path.`);
   }
   // Allowed: a run of leading `..` that stays inside the project folder.
   // Refused: `..` after a real segment (`a/../..`). Lexically that looks
   // harmless, but if `a` is itself a link the real path goes elsewhere.
-  const parts = target.split(/[\\/]/).filter((s) => s !== "" && s !== ".");
+  const parts = target.split("/").filter((s) => s !== "" && s !== ".");
   let leading = 0;
   while (leading < parts.length && parts[leading] === "..") leading += 1;
   if (parts.slice(leading).includes("..")) {
@@ -185,7 +196,7 @@ function checkHardlink(entry: EntryInfo, limits: TarLimits): void {
   if (target.length === 0 || hasUnsafeChars(target) || target.length > limits.maxPathLength) {
     throw new UnsafeTarError("link", `The hard link "${name}" has an invalid target.`);
   }
-  if (isAbsolute(target) || segments(target).includes("..")) {
+  if (target.includes("\\") || isAbsolute(target) || segments(target).includes("..")) {
     throw new UnsafeTarError("link", `The hard link "${name}" points outside the project folder.`);
   }
 }

@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { dashboardAuditEntry } from "../util/dashboard-audit.js";
+import { USERNAME_HINT, isValidUsername } from "../util/username.js";
 import { SERVICE_TOKEN_NAME } from "../cloudflare/api.js";
 import { routesChanged } from "../cloudflare/trigger.js";
 import { renderOldNamesCard, renderOldNamesOverview } from "../ui/old-names.js";
@@ -330,6 +332,21 @@ function isSecureRequest(c: Context): boolean {
 // PREAUTH_COOKIE and LOGIN_RETURN_COOKIE live in middleware/cookies.ts: the
 // Google/Microsoft callback sets them too when a TOTP step follows SSO.
 
+/**
+ * Where the browser goes after a sign-in FORM was submitted. `form-action` in the CSP also covers
+ * the redirects that follow a submission, and a person who came from an SSO app lands on /sso/start,
+ * which redirects to the app's own host. So that chain must not start at the form: for that one
+ * path the answer is a small page that sends the browser on (a navigation of its own), everything
+ * else is an ordinary redirect.
+ */
+function redirectAfterLogin(c: Context, path: string) {
+  if (!path.startsWith("/sso/start")) return c.redirect(path);
+  const target = escapeHtml(path);
+  return c.html(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="0;url=${target}"><title>Signing in</title></head><body><p>Signing you in&hellip; <a href="${target}">Continue</a></p></body></html>`
+  );
+}
+
 function takeLoginReturn(c: Context): string {
   const raw = readHostCookie(c, LOGIN_RETURN_COOKIE);
   if (raw !== undefined) deleteHostCookie(c, LOGIN_RETURN_COOKIE);
@@ -507,7 +524,9 @@ webRoutes.get("/setup", (c) => {
       ? '<div class="error">Too many attempts. Wait a few minutes and try again.</div>'
       : error === "token"
         ? '<div class="error">That setup token is not right.</div>'
-        : "";
+        : error === "username"
+          ? `<div class="error">That username is not allowed. ${USERNAME_HINT}</div>`
+          : "";
   return c.html(
     authLayout(
       "Setup",
@@ -563,6 +582,7 @@ webRoutes.post("/setup", async (c) => {
   if (!username || !password || password.length < 8) {
     return c.redirect("/setup");
   }
+  if (!isValidUsername(username)) return c.redirect("/setup?error=username");
 
   const user = await createUser(username, password, "admin");
   // Setup is done: the token is of no further use (setup stays closed).
@@ -689,7 +709,7 @@ webRoutes.post("/login", async (c) => {
   const session = createSession(user.id);
   setSessionCookie(c, session.token);
   logAudit(user.id, user.username, "login");
-  return c.redirect(takeLoginReturn(c));
+  return redirectAfterLogin(c, takeLoginReturn(c));
 });
 
 // ── Second factor ────────────────────────────────────────
@@ -834,7 +854,7 @@ webRoutes.post("/login/2fa", async (c) => {
   const session = createSession(user.id);
   setSessionCookie(c, session.token);
   logAudit(user.id, user.username, "login_2fa");
-  return c.redirect(takeLoginReturn(c));
+  return redirectAfterLogin(c, takeLoginReturn(c));
 });
 
 webRoutes.post("/login/2fa/cancel", (c) => {
@@ -871,6 +891,17 @@ webRoutes.use("/apps", requireSession);
 webRoutes.use("/apps/*", requireSession);
 webRoutes.use("/apps/:id", requireAppAccess);
 webRoutes.use("/apps/:id/*", requireAppAccess);
+// Form changes that have no audit line of their own are logged here (field names, never values).
+webRoutes.use("/apps/:id/*", async (c, next) => {
+  const parsed =
+    c.req.method === "POST" && (c.req.header("content-type") ?? "").includes("application/x-www-form-urlencoded")
+      ? ((await c.req.parseBody().catch(() => null)) as Record<string, unknown> | null)
+      : null;
+  await next();
+  const user = c.get("user");
+  const entry = user ? dashboardAuditEntry(c.req.method, c.req.path, parsed, c.res.status) : null;
+  if (entry && user) logAudit(user.id, user.username, entry.action, { detail: entry.detail });
+});
 // An app in the trash can only be restored or removed for good: every other
 // /apps/:id page or action goes back to the list.
 webRoutes.use("/apps/:id", trashGuard);
@@ -1063,7 +1094,7 @@ async function renderAppsLive(
   const filterBlock =
     apps.length > 0 || trashed.length > 0
       ? `<div class="dashboard-filter" id="app-search-wrap" hx-preserve="true">
-          <input type="search" id="app-search" placeholder="Search apps..." oninput="filterApps()" style="font-size:0.85rem" />
+          <input type="search" id="app-search" placeholder="Search apps..." data-filter-apps style="font-size:0.85rem" />
         </div>`
       : "";
 
@@ -1212,7 +1243,7 @@ webRoutes.get("/", async (c) => {
               ${csrfField(c)}
               <button type="submit" style="width:auto">+ New app</button>
             </form>
-            <details style="margin:0">
+            <details style="margin:0" data-toggle-target="new-app-with-skills">
               <summary class="ghost" style="cursor:pointer;display:inline-block;padding:0.5rem 0.85rem;background:var(--bg-card);color:var(--text);border:1px solid var(--border);border-radius:6px;font-size:0.85rem;list-style:none">+ with skills&hellip;</summary>
             </details>
           </div>
@@ -1231,23 +1262,6 @@ webRoutes.get("/", async (c) => {
           </form>
         </div>
       </div>
-      <script>
-        // Show the skill-picker panel when "with skills…" is opened.
-        // Uses native <details> as the trigger; the actual form lives
-        // outside <details> so the panel renders inline (no absolute
-        // overlay) and stays full width on narrow screens.
-        document.querySelectorAll('details > summary').forEach((s) => {
-          if (s.textContent && s.textContent.includes('with skills')) {
-            const det = s.parentElement;
-            const form = document.getElementById('new-app-with-skills');
-            if (det && form) {
-              det.addEventListener('toggle', () => {
-                form.style.display = det.open ? 'block' : 'none';
-              });
-            }
-          }
-        });
-      </script>
       ${!baseDomain && isAdmin(user) ? '<p class="hint">No base domain configured. <a href="/settings" style="color:var(--brand)">Set one in settings</a> to get automatic subdomains.</p>' : ""}
       ${c.req.query("trashed") ? '<div class="card" style="border-color:var(--ok);color:var(--ok);margin-bottom:1rem">The app was moved to the trash. Open the <strong>Deleted</strong> filter to restore it within 7 days.</div>' : ""}
       <div id="apps-live" hx-get="/partials/apps" hx-trigger="every 5s" hx-swap="innerHTML">
@@ -1380,7 +1394,7 @@ function renderDeployHistory(
       const action = isCurrent
         ? '<span class="meta" style="font-size:0.75rem">current</span>'
         : canRollback
-        ? `<form method="POST" action="/apps/${encodeURIComponent(app.id)}/rollback/${d.id}" style="margin:0" onsubmit="return confirm('Restore deploy #${d.id}? The current container will be replaced.');">
+        ? `<form method="POST" action="/apps/${encodeURIComponent(app.id)}/rollback/${d.id}" style="margin:0" data-confirm="Restore deploy #${d.id}? The current container will be replaced.">
              <button type="submit" class="ghost" style="font-size:0.75rem;padding:0.25rem 0.5rem">Restore</button>
            </form>`
         : "";
@@ -1462,7 +1476,7 @@ function renderScanSection(
   const exemptToggle = admin
     ? `<form method="POST" action="/apps/${encodeURIComponent(app.id)}/scan-floor-exempt" style="margin:0.5rem 0 1rem">
         <label style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem">
-          <input type="checkbox" name="exempt" value="1"${exempt ? " checked" : ""} onchange="this.form.submit()" />
+          <input type="checkbox" name="exempt" value="1"${exempt ? " checked" : ""} data-autosubmit />
           Exempt from server-wide scan floor
           ${exempt ? '<span class="meta">(using per-app threshold only)</span>' : ""}
         </label>
@@ -1507,7 +1521,7 @@ function renderScanSection(
 
   // Rebuild is for the owner as well as the admin; the switches below stay admin-only.
   const rebuildButton = canRebuild
-    ? `<form method="POST" action="/apps/${encodeURIComponent(app.id)}/rebuild" style="margin:0 0 0.5rem" onsubmit="return confirm('Rebuild this app from source without cache? It can take a few minutes.')">
+    ? `<form method="POST" action="/apps/${encodeURIComponent(app.id)}/rebuild" style="margin:0 0 0.5rem" data-confirm="Rebuild this app from source without cache? It can take a few minutes.">
         <button type="submit" class="ghost" style="font-size:0.8rem;padding:0.3rem 0.7rem">Rebuild (no cache)</button>
       </form>`
     : rebuildDisabledReason
@@ -1796,10 +1810,10 @@ function renderAppRow(
       <summary aria-label="More actions for ${escapeHtml(displayName)}">&#8943;</summary>
       <div class="overflow-dropdown">
         <a href="/apps/${id}" class="overflow-item" style="text-decoration:none">${configured ? "Open app page" : "Set up"}</a>
-        <button type="button" data-copy="${escapeHtml(claudeInstruction)}" onclick="copyText(this)">Copy deploy instruction</button>
+        <button type="button" data-copy="${escapeHtml(claudeInstruction)}">Copy deploy instruction</button>
         ${
           revealedKey
-            ? `<button type="button" data-copy="${escapeHtml(revealedKey)}" onclick="copyText(this)">Copy API key</button>`
+            ? `<button type="button" data-copy="${escapeHtml(revealedKey)}">Copy API key</button>`
             : `<a href="/apps/${id}#access" class="overflow-item" style="text-decoration:none">Rotate API key</a>`
         }
         ${renderLifecycleMenuItems(app.id, app.status, !!app.image_tag)}
@@ -1819,7 +1833,7 @@ function renderAppRow(
         <div class="setup">
           <p class="meta" style="margin:0 0 0.5rem">Paste this in <a href="https://claude.ai/code" target="_blank" rel="noopener" style="color:var(--tx)">Claude Code</a> inside your project:</p>
           <pre style="background:var(--bg2);border:1px solid var(--line);border-radius:var(--r1);padding:0.4rem 0.6rem;margin:0 0 0.5rem;font-size:0.7rem;white-space:pre-wrap;word-break:break-all;color:var(--tx);user-select:all">${escapeHtml(claudeInstruction)}</pre>
-          <button type="button" style="padding:0.25rem 0.75rem;font-size:0.8rem;width:auto" data-copy="${escapeHtml(claudeInstruction)}" onclick="copyText(this)">Copy</button>
+          <button type="button" style="padding:0.25rem 0.75rem;font-size:0.8rem;width:auto" data-copy="${escapeHtml(claudeInstruction)}">Copy</button>
           ${
             revealedKey
               ? `<p class="meta" style="margin:0.5rem 0 0">This key is shown for a few minutes only and is stored as a hash. Copy it now.</p>`
@@ -1947,7 +1961,7 @@ function renderApiKeyCard(app: App, revealed: string | null): string {
     ? `<div class="notice" style="border:1px solid var(--ok);border-radius:var(--r1);padding:0.75rem;margin:0.75rem 0">
          <strong>New key. Copy it now: it is not shown again.</strong>
          <pre style="background:var(--bg2);border:1px solid var(--line);border-radius:var(--r1);padding:0.5rem 0.6rem;margin:0.5rem 0;word-break:break-all;white-space:pre-wrap;user-select:all">${escapeHtml(revealed)}</pre>
-         <button type="button" style="width:auto;padding:0.25rem 0.75rem;font-size:0.8rem" data-copy="${escapeHtml(revealed)}" onclick="copyText(this)">Copy key</button>
+         <button type="button" style="width:auto;padding:0.25rem 0.75rem;font-size:0.8rem" data-copy="${escapeHtml(revealed)}">Copy key</button>
          <form method="POST" action="/apps/${id}/key/hide" style="display:inline"><button type="submit" class="ghost" style="width:auto;padding:0.25rem 0.75rem;font-size:0.8rem">I have copied it</button></form>
        </div>`
     : "";
@@ -2068,8 +2082,8 @@ webRoutes.get("/apps/:id", async (c) => {
       <tr>
         <td style="padding:0.5rem 0.75rem"><code>${escapeHtml(key)}</code></td>
         <td style="padding:0.5rem 0.75rem">
-          <code class="secret-value" data-value="${escapeHtml(value)}">••••••••</code>
-          <button type="button" class="ghost" style="padding:0.15rem 0.4rem;font-size:0.7rem;margin-left:0.25rem" onclick="toggleSecret(this)">Show</button>
+          <code class="secret-value">••••••••</code>
+          <button type="button" class="ghost" style="padding:0.15rem 0.4rem;font-size:0.7rem;margin-left:0.25rem" data-toggle-secret data-url="/apps/${encodeURIComponent(app.id)}/env/${encodeURIComponent(key)}/value">Show</button>
         </td>
         <td style="padding:0.5rem 0.75rem">
           <form method="POST" action="/apps/${encodeURIComponent(app.id)}/env/${encodeURIComponent(key)}/delete" style="margin:0">
@@ -2209,7 +2223,7 @@ webRoutes.get("/apps/:id", async (c) => {
               }
               <form method="POST" action="/apps/${encodeURIComponent(app.id)}/basic-auth">
                 <label style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.75rem">
-                  <input type="checkbox" name="enabled" value="1"${app.basic_auth_enabled ? " checked" : ""} onchange="featureToggle(this)" />
+                  <input type="checkbox" name="enabled" value="1"${app.basic_auth_enabled ? " checked" : ""} data-feature-toggle />
                   Require basic auth
                 </label>
                 <div class="feature-body${app.basic_auth_enabled ? "" : " disabled"}">
@@ -2231,7 +2245,7 @@ webRoutes.get("/apps/:id", async (c) => {
               </p>
               <form method="POST" action="/apps/${encodeURIComponent(app.id)}/sso">
                 <label style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.75rem">
-                  <input type="checkbox" name="enabled" value="1"${app.sso_enabled ? " checked" : ""} onchange="featureToggle(this)" />
+                  <input type="checkbox" name="enabled" value="1"${app.sso_enabled ? " checked" : ""} data-feature-toggle />
                   Enable SSO
                 </label>
                 <div class="feature-body${app.sso_enabled ? "" : " disabled"}">
@@ -2675,6 +2689,24 @@ webRoutes.post("/apps/:id/description", async (c) => {
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1`);
 });
 
+/**
+ * One env value, on request ("Show"). The values are not in the page HTML (the page can be cached, saved,
+ * read by an extension or a screen-share): they are fetched here when somebody asks, and the request is
+ * audited (key name only). requireAppAccess has already limited /apps/:id/* to admins and the app's owner.
+ */
+webRoutes.get("/apps/:id/env/:key/value", (c) => {
+  const user = c.get("user");
+  const app = getApp(c.req.param("id"));
+  if (!app) return c.json({ error: "not found" }, 404);
+  // A page of another site must not be able to read it, even with our cookie (SameSite already says no).
+  if (c.req.header("sec-fetch-site") === "cross-site") return c.json({ error: "forbidden" }, 403);
+  const key = c.req.param("key");
+  const env = getEnvVars(app.id);
+  if (!Object.prototype.hasOwnProperty.call(env, key)) return c.json({ error: "not found" }, 404);
+  logAudit(user.id, user.username, "env_value_shown", { detail: `app=${app.id} key=${key}` });
+  return c.json({ value: env[key] }, 200, { "Cache-Control": "no-store" });
+});
+
 webRoutes.post("/apps/:id/env", async (c) => {
   const app = getApp(c.req.param("id"));
   if (!app) return c.redirect("/");
@@ -2936,6 +2968,7 @@ webRoutes.post("/users", async (c) => {
   if (!username || !password || password.length < 8) {
     return c.redirect("/users");
   }
+  if (!isValidUsername(username)) return c.redirect("/users?error=username_invalid");
 
   if (getUserByUsername(username)) {
     return c.redirect("/users");
@@ -3230,7 +3263,7 @@ webRoutes.get("/settings", (c) => {
               </div>
             </form>
             <form method="POST" action="/settings/prune-build-cache" style="margin-top:0.75rem">
-              <button type="submit" class="ghost" style="width:auto" onclick="return confirm(\'Prune the build cache? The next builds will be slower while it refills.\')">Prune build cache now</button>
+              <button type="submit" class="ghost" style="width:auto" data-confirm="Prune the build cache? The next builds will be slower while it refills.">Prune build cache now</button>
               <span class="hint" style="margin-left:0.75rem">Runs <code>buildctl prune --keep-duration 168h</code>.</span>
             </form>
           </div>
@@ -4309,7 +4342,7 @@ webRoutes.get("/skills", (c) => {
       </form>`;
       const deleteBtn = s.is_managed
         ? '<span class="meta" style="font-size:0.75rem">built-in</span>'
-        : `<form method="POST" action="/skills/${encodeURIComponent(s.id)}/delete" style="margin:0" onsubmit="return confirm('Delete this skill? Apps that suggest it lose the suggestion.')">
+        : `<form method="POST" action="/skills/${encodeURIComponent(s.id)}/delete" style="margin:0" data-confirm="Delete this skill? Apps that suggest it lose the suggestion.">
             <button type="submit" class="danger" style="padding:0.25rem 0.6rem;font-size:0.75rem">Delete</button>
           </form>`;
       const signedBadge =
@@ -4660,7 +4693,7 @@ webRoutes.get("/account", (c) => {
             </p>
             ${
               canUnlink(user)
-                ? `<form method="POST" action="/account/unlink" style="margin-top:0.75rem" onsubmit="return confirm('Unlink ${escapeHtml(providerLabel)}? You can still sign in with your password.')">
+                ? `<form method="POST" action="/account/unlink" style="margin-top:0.75rem" data-confirm="Unlink ${escapeHtml(providerLabel)}? You can still sign in with your password.">
                     <button class="danger" type="submit" style="width:auto">Unlink</button>
                   </form>`
                 : `<p class="meta" style="margin-top:0.5rem">This account has no password, so it cannot be unlinked.</p>`
@@ -4738,7 +4771,7 @@ webRoutes.get("/account", (c) => {
               <td style="padding:0.5rem 0.6rem;color:var(--text-muted)">${t.expires_at ? escapeHtml(t.expires_at.slice(0, 10)) : "never"}${t.expiry_assigned === 1 ? ' <span class="tag tag-warn" title="This token had no expiry. The upgrade gave it one. Make a new token before then and revoke this one.">set by upgrade</span>' : ""}</td>
               <td style="padding:0.5rem 0.6rem;color:var(--text-muted)">${escapeHtml(formatRelative(t.created_at))}</td>
               <td style="padding:0.5rem 0 0.5rem 0.6rem;text-align:right">
-                <form method="POST" action="/account/tokens/${escapeHtml(t.id)}/delete" style="margin:0" onsubmit="return confirm('Revoke this token? Any Claude Code session using it will lose access.')">
+                <form method="POST" action="/account/tokens/${escapeHtml(t.id)}/delete" style="margin:0" data-confirm="Revoke this token? Any Claude Code session using it will lose access.">
                   <button type="submit" class="danger" style="padding:0.25rem 0.6rem;font-size:0.75rem;width:auto">Revoke</button>
                 </form>
               </td>
@@ -4852,14 +4885,14 @@ webRoutes.post("/account/tokens", async (c) => {
         </p>
         <p style="margin-top:0.75rem;font-size:0.85rem">Token:</p>
         <pre style="background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:0.6rem 0.75rem;margin:0.25rem 0 0;font-family:monospace;font-size:0.85rem;user-select:all;word-break:break-all;white-space:pre-wrap">${escapeHtml(created.token)}</pre>
-        <button type="button" style="margin-top:0.5rem;padding:0.3rem 0.7rem;font-size:0.8rem;width:auto" data-copy="${escapeHtml(created.token)}" onclick="copyText(this)">Copy token</button>
+        <button type="button" style="margin-top:0.5rem;padding:0.3rem 0.7rem;font-size:0.8rem;width:auto" data-copy="${escapeHtml(created.token)}">Copy token</button>
 
         <p style="margin-top:1.5rem;font-size:0.85rem">
           Paste this into a terminal to register the skill server with
           <a href="https://claude.ai/code" target="_blank" rel="noopener noreferrer" style="color:var(--brand)">Claude Code</a>:
         </p>
         <pre style="background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:0.6rem 0.75rem;margin:0.25rem 0 0;font-family:monospace;font-size:0.8rem;user-select:all;word-break:break-all;white-space:pre-wrap">${escapeHtml(installCmd)}</pre>
-        <button type="button" style="margin-top:0.5rem;padding:0.3rem 0.7rem;font-size:0.8rem;width:auto" data-copy="${escapeHtml(installCmd)}" onclick="copyText(this)">Copy install command</button>
+        <button type="button" style="margin-top:0.5rem;padding:0.3rem 0.7rem;font-size:0.8rem;width:auto" data-copy="${escapeHtml(installCmd)}">Copy install command</button>
 
         <div style="margin-top:1.5rem">
           <a href="/account" style="color:var(--brand)">Back to account</a>
@@ -4910,7 +4943,7 @@ webRoutes.post("/account/access-tokens", async (c) => {
           ${escapeHtml(created.expires_at.slice(0, 10))} and can do: ${escapeHtml(created.scope)}.
         </p>
         <pre style="background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:0.6rem 0.75rem;margin:0.75rem 0 0;font-family:monospace;font-size:0.85rem;user-select:all;word-break:break-all;white-space:pre-wrap">${escapeHtml(created.token)}</pre>
-        <button type="button" style="margin-top:0.5rem;padding:0.3rem 0.7rem;font-size:0.8rem;width:auto" data-copy="${escapeHtml(created.token)}" onclick="copyText(this)">Copy token</button>
+        <button type="button" style="margin-top:0.5rem;padding:0.3rem 0.7rem;font-size:0.8rem;width:auto" data-copy="${escapeHtml(created.token)}">Copy token</button>
         <p class="meta" style="margin-top:1rem">Check that it works (server: <code>${escapeHtml(base)}</code>): <code>GET /api/v1/me</code> with the header <code>Authorization: Bearer &lt;token&gt;</code>.</p>
         <div style="margin-top:1.5rem"><a href="/account#access-tokens" style="color:var(--brand)">Back to account</a></div>
       </div>

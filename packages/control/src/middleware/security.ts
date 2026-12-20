@@ -1,4 +1,39 @@
+import { createHash } from "node:crypto";
 import type { Context, Next } from "hono";
+import { GOOGLE, MICROSOFT } from "../auth/oauth.js";
+import { CLIENT_JS, PREPAINT_JS } from "../ui/client.js";
+import { PALETTE_JS } from "../ui/palette.js";
+
+/**
+ * The only inline scripts a page carries are three fixed strings of this program (theme before
+ * first paint, the page's own behaviour, the command palette). They are allowed by HASH, so a script
+ * that gets into a page through a missed escape does not run: `script-src` has no 'unsafe-inline'.
+ * Event handlers are not allowed at all (see ui/client.ts: handlers are data- attributes).
+ */
+export const INLINE_SCRIPT_HASHES: readonly string[] = [PREPAINT_JS, CLIENT_JS, PALETTE_JS].map(
+  (js) => `'sha256-${createHash("sha256").update(js, "utf8").digest("base64")}'`
+);
+
+/**
+ * Where a form on our pages may send the browser. Chromium also applies this to the redirects that
+ * follow a submission, and the sign-in with Google or Microsoft starts as a POST that redirects to
+ * the provider: those two origins are named, nothing else is.
+ */
+export const FORM_ACTION_ORIGINS: readonly string[] = [GOOGLE.authUrl, MICROSOFT.authUrl].map((u) => new URL(u).origin);
+
+export function contentSecurityPolicy(): string {
+  return [
+    "default-src 'self'",
+    `script-src 'self' ${INLINE_SCRIPT_HASHES.join(" ")}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    `form-action 'self' ${FORM_ACTION_ORIGINS.join(" ")}`,
+    "frame-ancestors 'none'",
+  ].join("; ");
+}
 
 /**
  * Set baseline security response headers on every HTML/JSON response.
@@ -40,20 +75,8 @@ export async function securityHeaders(c: Context, next: Next) {
   // Do not render the dashboard inside a frame of another origin.
   c.header("X-Frame-Options", "DENY");
 
-  // CSP: allow self-hosted resources only (htmx is served from /assets,
-  // no third-party script origin). Inline styles
-  // are needed for the server-rendered HTML. Inline scripts are used
-  // for copy/reveal buttons — unsafe-inline is acceptable here because
-  // we control all rendered content and escape user input.
-  c.header(
-    "Content-Security-Policy",
-    [
-      "default-src 'self'",
-      "script-src 'self' 'unsafe-inline'",
-      "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data:",
-      "connect-src 'self'",
-      "frame-ancestors 'none'",
-    ].join("; ")
-  );
+  // CSP: self-hosted resources only (htmx is served from /assets, no third-party script origin).
+  // Inline STYLES are still needed for the server-rendered HTML; inline SCRIPTS are only the three
+  // fixed ones, by hash; no inline event handlers, no plugins, no <base>, forms only to ourselves.
+  c.header("Content-Security-Policy", contentSecurityPolicy());
 }

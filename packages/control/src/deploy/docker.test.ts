@@ -307,3 +307,12 @@ describe("runContainer hardening (S08)", () => {
     }
   });
 });
+
+describe("newBuildId", () => {
+  it("is different for builds that start in the same millisecond, and safe as a folder name", async () => {
+    const { newBuildId } = await import("./docker.js");
+    const ids = new Set(Array.from({ length: 500 }, () => newBuildId(1_700_000_000_000)));
+    expect(ids.size).toBe(500);
+    for (const id of ids) expect(id).toMatch(/^build-1700000000000-[0-9a-f]{12}$/);
+  });
+});

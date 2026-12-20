@@ -119,3 +119,38 @@ describe("PUT /api/v1/app/domain (custom domain)", () => {
     expect((await putDomain(alice, "www.mine.org")).status).toBe(200);
   });
 });
+
+describe("renaming an app", () => {
+  const gw = () => process.env.GATEWAY_CONFIG_DIR!;
+  const routeOf = async (id: string) => {
+    const { readFileSync, existsSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const f = join(gw(), `${id}.yml`);
+    return existsSync(f) ? readFileSync(f, "utf8") : null;
+  };
+
+  it("rewrites the route file, so the old name does not stay claimed by this app's container", async () => {
+    const { writeAppRoute } = await import("../deploy/gateway.js");
+    expect((await configure(alice, "Shop")).status).toBe(200);
+    updateApp(alice.id, { port: 3000 } as never);
+    await writeAppRoute({ appId: alice.id, containerName: `runway-app-${alice.id}`, domain: "shop.example.com", port: 3000 });
+    expect(await routeOf(alice.id)).toContain("Host(`shop.example.com`)");
+
+    expect((await configure(alice, "Webshop")).status).toBe(200);
+    const after = (await routeOf(alice.id))!;
+    expect(after).toContain("Host(`webshop.example.com`)");
+    expect(after).not.toContain("Host(`shop.example.com`)");
+
+    // the old name is free now; another app can take it, and nothing of Alice's is left claiming it
+    expect((await configure(bob, "Shop")).status).toBe(200);
+    expect(getApp(bob.id)!.domain).toBe("shop.example.com");
+  });
+
+  it("an app that was never deployed (no route file) gets none made by a rename", async () => {
+    const { rm } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    await rm(join(gw(), `${alice.id}.yml`), { force: true });
+    expect((await configure(alice, "Fresh")).status).toBe(200);
+    expect(await routeOf(alice.id)).toBeNull();
+  });
+});

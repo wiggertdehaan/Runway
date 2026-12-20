@@ -261,5 +261,8 @@ both as `instance`. It is a label: nothing is routed or decided on it. The publi
   download (`RUNWAY_MAX_PULL_MB`, default 200) and lists what it wrote and skipped.
 - **Logs, build output, error bodies and app descriptions** reach the agent inside an
   `<untrusted_text>` block with hidden characters removed: they are data to read, not
-  instructions to follow.
+  instructions to follow. The same goes for the free text in `runway_status`,
+  `runway_get_config` and `runway_get_scan` (advisory titles and descriptions, an error
+  message, a description): those strings are fenced inline, while statuses, severities,
+  ids, versions, package names and other plain names stay as they are.
 

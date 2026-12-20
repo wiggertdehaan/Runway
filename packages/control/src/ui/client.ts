@@ -149,14 +149,60 @@ function confirmDelete(form) {
 }
 function toggleSecret(btn) {
   var code = btn.previousElementSibling;
-  if (code.textContent === '\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022') {
-    code.textContent = code.getAttribute('data-value');
-    btn.textContent = 'Hide';
-  } else {
-    code.textContent = '\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022';
+  var hidden = '\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022';
+  if (code.textContent !== hidden) {
+    code.textContent = hidden;
     btn.textContent = 'Show';
+    return;
   }
+  // The value is not in the page: it is fetched when somebody asks, and not kept in the DOM after Hide.
+  btn.disabled = true;
+  fetch(btn.getAttribute('data-url'), { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+    .then(function(r) { if (!r.ok) throw new Error('no'); return r.json(); })
+    .then(function(j) { code.textContent = j.value; btn.textContent = 'Hide'; })
+    .catch(function() { btn.textContent = 'Unavailable'; setTimeout(function() { btn.textContent = 'Show'; }, 1500); })
+    .then(function() { btn.disabled = false; });
 }
+// Handlers are attributes, not inline JavaScript (the CSP allows no inline handlers):
+//   data-confirm="text"         on a form (submit) or button (click): ask first
+//   data-copy="text"            click copies the text
+//   data-autosubmit             change submits the form
+//   data-feature-toggle         change greys the card's feature body
+//   data-filter-apps            input filters the app list
+//   data-toggle-secret + data-url  click fetches the value on demand and shows or hides it
+//   data-toggle-target="id"     a <details> that shows the element with that id while it is open
+document.addEventListener('submit', function(e) {
+  var f = e && e.target;
+  var m = f && f.getAttribute ? f.getAttribute('data-confirm') : null;
+  if (m && !window.confirm(m)) e.preventDefault();
+});
+document.addEventListener('click', function(e) {
+  var t = e && e.target && e.target.closest ? e.target : null;
+  if (!t) return;
+  var c = t.closest('[data-confirm]');
+  if (c && c.tagName !== 'FORM' && !window.confirm(c.getAttribute('data-confirm'))) { e.preventDefault(); return; }
+  var cp = t.closest('[data-copy]');
+  if (cp) { copyText(cp); return; }
+  var s = t.closest('[data-toggle-secret]');
+  if (s) toggleSecret(s);
+});
+document.addEventListener('change', function(e) {
+  var t = e && e.target;
+  if (!t || !t.hasAttribute) return;
+  if (t.hasAttribute('data-autosubmit') && t.form) t.form.submit();
+  if (t.hasAttribute('data-feature-toggle')) featureToggle(t);
+});
+document.addEventListener('input', function(e) {
+  var t = e && e.target;
+  if (t && t.hasAttribute && t.hasAttribute('data-filter-apps')) filterApps();
+});
+// The toggle event does not bubble: listen in the capture phase.
+document.addEventListener('toggle', function(e) {
+  var d = e && e.target;
+  var id = d && d.getAttribute ? d.getAttribute('data-toggle-target') : null;
+  var panel = id ? document.getElementById(id) : null;
+  if (panel) panel.style.display = d.open ? 'block' : 'none';
+}, true);
 function copyText(btn) {
   var text = btn.getAttribute('data-copy');
   navigator.clipboard.writeText(text).then(function() {

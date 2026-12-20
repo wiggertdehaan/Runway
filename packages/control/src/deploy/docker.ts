@@ -1,6 +1,7 @@
 import Docker from "dockerode";
 import { makeWorkDir } from "../util/workdir.js";
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { rm, writeFile, unlink } from "node:fs/promises";
 import { basename } from "node:path";
 import { createReadStream } from "node:fs";
@@ -34,6 +35,15 @@ export const docker = new Docker({ socketPath: "/var/run/docker.sock" });
 /** dockerode, seen through the part of its API that deploy/networks.ts uses. */
 function networkApi(): NetworkDocker {
   return docker as unknown as NetworkDocker;
+}
+
+/**
+ * A name for the folders of one build under /exchange. The clock alone is not enough: two builds that
+ * start in the same millisecond would share a folder, unpack over each other and the first to finish
+ * would delete the other's context.
+ */
+export function newBuildId(now: number = Date.now()): string {
+  return `build-${now}-${randomBytes(6).toString("hex")}`;
 }
 
 export interface BuildOptions {
@@ -97,7 +107,7 @@ export async function buildImageFromTar(
     ? tarStream
     : await streamToBuffer(tarStream);
 
-  const buildId = `build-${Date.now()}`;
+  const buildId = newBuildId();
   const exchangeCtx = `/exchange/${buildId}-ctx`;
   const exchangeOut = `/exchange/${buildId}-out.tar`;
   const localOut = `/exchange/${buildId}-out.tar`;

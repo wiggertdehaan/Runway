@@ -42,7 +42,8 @@ and environment of apps, the database, the TLS certificates and the build cache.
 - Passwords are hashed with scrypt (`node:crypto`), salted per user, and compared in
   constant time. An unknown username still runs through the hash, so response time does
   not reveal whether an account exists.
-- Sessions are random 32-byte tokens stored in SQLite with a 30-day lifetime. The
+- Environment variable values are not in the page: the page lists the names and fetches a value only when someone clicks Show (admin or the app's owner, audited by key name). Usernames are letters, digits, dot, underscore and hyphen.
+- Sessions are random 32-byte tokens with a 30-day lifetime. SQLite holds only their SHA-256, so a copy of the database or a backup contains no cookie that can be put in a browser (the app sign-ins that hang off a session use the same key). Sessions from before this were converted in place at the upgrade; nobody was signed out. The
   cookie is `HttpOnly`, `Secure` and `SameSite=Lax`, and over HTTPS it is **host-only**
   with the `__Host-` prefix, so no subdomain can set or read it. Deployed apps never
   receive it. Apps behind SSO get their own cookie per host, see
@@ -227,8 +228,12 @@ Be clear about what Runway does not do:
   network and sandbox, but a container escape from a build step would reach the host.
   Anyone who may deploy can run code in a build step, so treat deploy rights as trusted.
 - **The egress rules** are on for a new installation and persistent (systemd unit), but an existing server keeps them off until `egress-rules.sh enable`, and they cover IPv4 only. Runway cannot see from inside the container whether they are installed.
-- **The CSP still allows inline scripts and styles**, which the dashboard uses for its
-  copy and reveal buttons.
+- **The CSP still allows inline STYLES** (the server-rendered pages use them). Scripts are
+  allowed only from Runway itself and by hash for the three fixed inline ones (theme, page
+  behaviour, command palette): there is no `unsafe-inline` for scripts and no inline event
+  handler anywhere (buttons use `data-` attributes handled in `ui/client.ts`), `object-src` and
+  `base-uri` are `none`, and forms may only post to Runway and, for the sign-in redirect, to
+  Google and Microsoft. A script that gets into a page through a missed escape does not run.
 - **ID tokens from Google and Microsoft are decoded, not signature-verified.** That is
   safe here because the token was just issued to Runway over a direct HTTPS code exchange
   with the provider.
