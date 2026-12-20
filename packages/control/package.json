@@ -11,8 +11,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@hono/node-server": "^2.1.11",
-    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@hono/node-server": "^2.1.13",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "bcryptjs": "^3.0.3",
     "dockerode": "^5.0.1",
     "hono": "^5.0.3",
@@ -20,17 +20,17 @@
     "js-yaml": "^5.6.0",
     "nanoid": "^6.0.2",
     "qrcode": "^1.5.4",
-    "tar": "^8.1.7",
+    "tar": "^8.1.9",
     "zod": "^4.6.6"
   },
   "devDependencies": {
-    "@types/dockerode": "^4.0.1",
+    "@types/dockerode": "^4.0.2",
     "@types/node": "^26.6.12",
     "@types/qrcode": "^1.5.5",
     "@vitest/coverage-v8": "^5.1.2",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
-    "vite": "^8.1.6",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2"
   }
 }
