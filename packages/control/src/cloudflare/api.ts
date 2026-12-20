@@ -98,6 +98,8 @@ export interface CloudflareApi {
   /** A new Access service token for the API and MCP paths (the secret is returned once). */
   createServiceToken(name: string): Promise<CfCreatedServiceToken>;
   deleteServiceToken(id: string): Promise<void>;
+  /** Host names of the active certificate packs of a zone (`*.sub.example.com` for a wildcard). Rejects when Cloudflare refuses. */
+  listCertificatePacks(zoneId: string): Promise<string[][]>;
   /** Replace the ingress rules of a remotely-managed tunnel. */
   putTunnelIngress(tunnelId: string, ingress: CfIngressRule[]): Promise<void>;
 }
@@ -246,6 +248,10 @@ export function createCloudflareApi(
     },
     async deleteRecord(zoneId, id) {
       await call(`/zones/${encodeURIComponent(zoneId)}/dns_records/${encodeURIComponent(id)}`, { method: "DELETE" });
+    },
+    async listCertificatePacks(zoneId) {
+      const r = await call<Array<{ status?: string; hosts?: string[] }>>(`/zones/${encodeURIComponent(zoneId)}/ssl/certificate_packs?status=all`);
+      return r.result.filter((p) => p.status === "active" && Array.isArray(p.hosts)).map((p) => p.hosts!.map(String));
     },
     async findTunnel(name) {
       const q = new URLSearchParams({ name, is_deleted: "false" });

@@ -1,6 +1,7 @@
 /** The /domains page (Cloudflare). Pure string builder; stored and remote values are escaped. */
 import type { CfZone } from "../cloudflare/api.js";
 import type { DnsAction } from "../cloudflare/dns.js";
+import { DEEP_HOST_MESSAGE } from "../cloudflare/ssl.js";
 import { baseDomainZone, type CfDomain, type DomainRole } from "../cloudflare/domains.js";
 import type { MovePlan } from "../deploy/base-migration.js";
 
@@ -31,6 +32,7 @@ export const DOMAIN_ERRORS: Record<string, string> = {
   cf_api: "Cloudflare did not answer or refused the request. Check the token in Settings.",
   tunnel: "Create the tunnel first.",
   base_role: "Only a zone with the App base role can be the base domain.",
+  deep_host: "Some hosts were not published: Cloudflare's certificate does not cover them (see the warning in the DNS records card).",
   sync_partial: "Not everything could be synced. Check the Runway log for the steps that failed.",
 };
 
@@ -42,6 +44,7 @@ const ACTION_LABEL: Record<DnsAction["kind"], string> = {
   update: "update",
   delete: "delete",
   keep: "in place",
+  blocked: "no certificate",
   conflict: "conflict",
 };
 const ACTION_CLASS: Record<DnsAction["kind"], string> = {
@@ -49,6 +52,7 @@ const ACTION_CLASS: Record<DnsAction["kind"], string> = {
   update: "badge-warn",
   delete: "badge-warn",
   keep: "badge-off",
+  blocked: "badge-warn",
   conflict: "badge-warn",
 };
 
@@ -93,6 +97,8 @@ export function renderDomainsPage(input: {
   actions: DnsAction[];
   /** The instance's base domain (Settings), "" when none. */
   baseDomain?: string;
+  /** The base domain's apps would sit deeper than Universal SSL reaches, and nothing covers them. */
+  baseNoCert?: boolean;
   originLocked?: boolean;
   flash?: { saved?: boolean; moved?: { moved: number; skipped: number } | null; error?: string | null; sync?: string | null; apiError?: string | null };
   /** What "Move apps to the base domain" would do (apps whose generated name is not on the base domain). */
@@ -195,6 +201,16 @@ export function renderDomainsPage(input: {
     })
     .join("");
 
+  const blockedHosts = input.actions.filter((a) => a.kind === "blocked").map((a) => a.host);
+  const deepWarning = blockedHosts.length
+    ? `<div class="error" id="deep-warning"><strong>Not published: no certificate.</strong> ${esc(DEEP_HOST_MESSAGE)}
+        <ul>${blockedHosts.map((h) => `<li><code>${esc(h)}</code></li>`).join("")}</ul>
+        Name them directly under the zone, or turn on Advanced Certificate Manager or Total TLS for them in Cloudflare (Runway then sees the certificate and publishes by itself). Only if you know the certificate is handled otherwise:
+        <form method="POST" action="/domains/sync" class="inline-form" style="margin-top:0.5rem" data-confirm="${esc(`Publish ${blockedHosts.length} host${blockedHosts.length === 1 ? "" : "s"} without a covering certificate? Visitors get a TLS handshake failure until one exists.`)}"><input type="hidden" name="confirm_deep_tls" value="1" /><button type="submit" class="danger btn-sm">Publish anyway</button></form></div>`
+    : "";
+  const baseDeepWarning = input.baseNoCert && base
+    ? `<div class="error" id="base-deep-warning">${esc(DEEP_HOST_MESSAGE)} The base domain <code>${esc(base)}</code> puts every app two levels under its zone.</div>`
+    : "";
   const baseWarning =
     appsZones.length > 0 && !covered
       ? `<div class="error" id="base-warning">${esc(base ? `The base domain is ${base}` : "No base domain is set")}, so apps get no name in ${appsZones.map((d) => esc(d.name)).join(", ")} yet. The checkbox "App base" only says that Runway may create records in that zone; the base domain itself is set in Settings${appsZones.length ? ", or with &ldquo;Use as base domain&rdquo; below" : ""}.</div>`
@@ -210,6 +226,7 @@ export function renderDomainsPage(input: {
 
     ${input.portsWarning && !input.originLocked ? `<div class="error" id="ports-warning">${esc(input.portsWarning)}</div>` : ""}
     ${baseWarning}
+    ${baseDeepWarning}
 
     <div class="card" id="steps">
       <h2>Setup <span class="badge ${attention ? "badge-warn" : "badge-ok"}">${attention ? `${attention} to check` : "all good"}</span></h2>
@@ -261,6 +278,7 @@ export function renderDomainsPage(input: {
 
     <div class="card" id="dns">
       <h2>DNS records</h2>
+      ${deepWarning}
       <p class="hint">Runway only creates, corrects and removes records it made itself (marked <code>runway-managed</code>). A name that already holds someone else's record is reported as a conflict, never overwritten.</p>
       ${
         !input.tunnelId

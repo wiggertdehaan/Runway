@@ -14,6 +14,9 @@ export class FakeCloudflare implements CloudflareApi {
   tunnels: CfTunnel[] = [];
   ingress = new Map<string, CfIngressRule[]>();
   accessApps: Array<CfAccessApp & { spec: CfAccessSpec }> = [];
+  /** Host names per active certificate pack, by zone id; `certPacksFail` makes the call refuse (no permission). */
+  certPacks: Record<string, string[][]> = {};
+  certPacksFail = false;
   private seq = 0;
 
   async verifyToken() {
@@ -50,6 +53,11 @@ export class FakeCloudflare implements CloudflareApi {
   async deleteRecord(zoneId: string, id: string) {
     this.calls.push(`deleteRecord ${id}`);
     this.records = this.records.filter((r) => !(r.id === id && r.zoneId === zoneId));
+  }
+  async listCertificatePacks(zoneId: string) {
+    this.calls.push(`listCertificatePacks ${zoneId}`);
+    if (this.certPacksFail) throw new Error("Authentication error");
+    return this.certPacks[zoneId] ?? [];
   }
   async findTunnel(name: string) {
     this.calls.push(`findTunnel ${name}`);

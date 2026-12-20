@@ -229,6 +229,8 @@ accepted as an old name of an app as soon as that host is no longer `DASHBOARD_D
 For a base domain inside a zone Cloudflare manages (with a tunnel), Runway creates the DNS records itself, so
 Settings and the Health page show the Cloudflare status instead of asking for a wildcard A record.
 
+**Hosts two levels under the zone.** Cloudflare's free Universal SSL certificate covers `example.app` and `*.example.app` only. A base domain such as `runway.example.app` makes every app `app.runway.example.app`, which gets a TLS handshake failure. Runway therefore does not publish such a host (Sync and the background sync both skip it, the Domains page lists it under DNS records), and Settings does not save such a base domain, until an administrator confirms ("Publish anyway" / "Save anyway", audited) or Advanced Certificate Manager / Total TLS covers it: Runway reads `GET /zones/:id/ssl/certificate_packs` and lifts the block by itself when an active pack has `*.runway.example.app`. When that call fails (a token without the right), the host counts as not covered. Records Runway already made are never pulled by this check.
+
 ## Old names of an app
 
 An app that moved to another name (a new domain, a move to Cloudflare) can keep its

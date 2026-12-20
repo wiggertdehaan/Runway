@@ -78,3 +78,21 @@ describe("routesChanged hook", () => {
     onRoutesChanged(null);
   });
 });
+
+describe("reconcileCloudflare and hosts beyond Universal SSL", () => {
+  const deepApps = [{ domain: "leden.runway.example.app", custom_domain: null, status: "running", cf_access: null, cf_access_domains: null }];
+  it("does not publish the deep host and reports it, the dashboard still goes through", async () => {
+    const api = new FakeCloudflare();
+    const r = await reconcileCloudflare({ ...base, apps: deepApps, api, docker: new D() });
+    expect(r.dns?.blocked).toEqual(["leden.runway.example.app"]);
+    expect(r.errors.some((e) => e.includes("leden.runway.example.app") && e.includes("not published"))).toBe(true);
+    expect(api.records.map((x) => x.name)).toEqual(["runway.example.app"]);
+    expect(r.container).toBe("started");
+  });
+  it("publishes it once the administrator confirmed the parent", async () => {
+    const api = new FakeCloudflare();
+    const r = await reconcileCloudflare({ ...base, apps: deepApps, api, docker: new D(), deepAck: ["runway.example.app"] });
+    expect(r.errors).toEqual([]);
+    expect(api.records.map((x) => x.name).sort()).toEqual(["leden.runway.example.app", "runway.example.app"]);
+  });
+});

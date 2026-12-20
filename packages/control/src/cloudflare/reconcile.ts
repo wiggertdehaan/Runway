@@ -8,6 +8,7 @@ import { cloudflareApiForInstance, getCfConfig, isCfEnabled } from "./config.js"
 import { appAccessSpec, dashboardAccessSpecs, syncAccess, type AccessSyncResult } from "./access.js";
 import { desiredHosts, syncDns, type DnsSyncResult } from "./dns.js";
 import { listCfDomains, type CfDomain } from "./domains.js";
+import { getDeepAck } from "./ssl-ack.js";
 import { buildIngress } from "./ingress.js";
 import { refreshCfAccessRoutes } from "./routes.js";
 import { onRoutesChanged } from "./trigger.js";
@@ -27,6 +28,8 @@ export interface ReconcileInput {
   apiServiceTokenId?: string;
   /** Who gets through Access (from the settings). */
   access: { emailDomains: string[]; allowedIdps: string[] };
+  /** Parents an administrator confirmed to publish without a covering certificate. */
+  deepAck?: string[];
 }
 
 export interface ReconcileResult {
@@ -89,8 +92,9 @@ export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileR
     res.errors.push(`ingress: ${msg(err)}`);
   }
   try {
-    res.dns = await syncDns(i.api, { desired: hosts, domains: i.domains, tunnelId: i.tunnelId });
+    res.dns = await syncDns(i.api, { desired: hosts, domains: i.domains, tunnelId: i.tunnelId, deepAck: i.deepAck });
     for (const f of res.dns.failed) res.errors.push(`dns ${f.host}: ${f.message}`);
+    for (const h of res.dns.blocked) res.errors.push(`dns ${h}: not published, no certificate covers a host this deep (Universal SSL stops one level under the zone)`);
   } catch (err) {
     res.errors.push(`dns: ${msg(err)}`);
   }
@@ -127,6 +131,7 @@ export async function reconcileInstance(docker: CloudflaredDocker): Promise<Reco
     tunnelToken,
     access: { emailDomains: getCfConfig().allowedEmailDomains, allowedIdps: getCfConfig().allowedIdps },
     apiServiceTokenId: getSetting("cf_api_service_token_id") || undefined,
+    deepAck: getDeepAck(),
     refreshRoutes: refreshCfAccessRoutes,
   });
   // The visitor address from Cloudflare is believed only for requests that came out of this container.

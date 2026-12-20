@@ -278,6 +278,8 @@ import { renderAppAccessCard } from "../ui/app-access.js";
 import { parseEmailDomains } from "../cloudflare/config.js";
 import { addCfDomain, getCfDomain, listCfDomains, parseRoles, removeCfDomain, setCfDomainRoles } from "../cloudflare/domains.js";
 import { desiredHosts, syncDns } from "../cloudflare/dns.js";
+import { DEEP_HOST_MESSAGE, baseDomainLacksCertificate, hostsWithoutCertificate } from "../cloudflare/ssl.js";
+import { addDeepAck, getDeepAck } from "../cloudflare/ssl-ack.js";
 import { getCloudflaredDocker, removeCloudflared, CLOUDFLARED_CONTAINER } from "../cloudflare/cloudflared.js";
 import { reconcileInstance } from "../cloudflare/reconcile.js";
 import { ensureTunnel, getTunnelId, tunnelNameFor } from "../cloudflare/tunnel.js";
@@ -3224,6 +3226,12 @@ webRoutes.get("/settings", async (c) => {
             <p class="hint" style="margin:0.5rem 0 1rem">
               Wildcard domain for app subdomains. Point <span class="key">*.your-domain</span> to this server.
             </p>
+            ${(() => {
+              const pending = error === "deep_base" ? normalizeBaseDomain(c.req.query("base") ?? "") : null;
+              if (!pending) return "";
+              return `<div class="error" id="deep-base">${escapeHtml(DEEP_HOST_MESSAGE)} Apps on <code>${escapeHtml(pending)}</code> would sit two levels under the zone. Nothing was saved. Use a name directly under the zone, or turn on Advanced Certificate Manager / Total TLS for it in Cloudflare, or confirm that you know this.
+                <form method="POST" action="/settings" class="inline-form" style="margin-top:0.5rem"><input type="hidden" name="base_domain" value="${escapeHtml(pending)}" /><input type="hidden" name="confirm_deep_tls" value="1" />${csrfField(c)}<button type="submit" class="danger btn-sm">Save anyway</button></form></div>`;
+            })()}
             <form method="POST" action="/settings">
               <div class="flex">
                 <input type="text" name="base_domain" value="${escapeHtml(baseDomain)}" placeholder="runway.example.com" style="flex:1" />
@@ -3504,6 +3512,7 @@ webRoutes.get("/domains", async (c) => {
   let available: Awaited<ReturnType<NonNullable<typeof api>["listZones"]>> = [];
   let actions: Awaited<ReturnType<typeof syncDns>>["actions"] = [];
   let apiError: string | null = null;
+  let baseNoCert: Awaited<ReturnType<typeof baseDomainLacksCertificate>> = null;
   const tunnelId = getTunnelId();
   let tunnelRunning: boolean | null = null;
   let connection: { state: "ok" | "bad" | "unknown"; message?: string } = { state: "unknown" };
@@ -3522,9 +3531,15 @@ webRoutes.get("/domains", async (c) => {
     try {
       const known = new Set(domains.map((d) => d.zoneId));
       available = (await api.listZones()).filter((z) => !known.has(z.id));
-      if (tunnelId) actions = (await syncDns(api, { desired: currentDesiredHosts(), domains, tunnelId, dryRun: true })).actions;
+      if (tunnelId) actions = (await syncDns(api, { desired: currentDesiredHosts(), domains, tunnelId, dryRun: true, deepAck: getDeepAck() })).actions;
     } catch {
       apiError = DOMAIN_ERRORS.cf_api!;
+    }
+    try {
+      const b = getSetting("base_domain") ?? "";
+      if (b && baseDomainZone(b, domains)) baseNoCert = await baseDomainLacksCertificate(api, b, domains, getDeepAck());
+    } catch {
+      /* the check is advice; the sync gate is the one that holds */
     }
   }
   return c.html(
@@ -3551,6 +3566,7 @@ webRoutes.get("/domains", async (c) => {
         dashboardHost: process.env.DASHBOARD_DOMAIN ?? "",
         oldDashboardNames: listOldDashboardNames().map((n) => n.host),
         baseDomain: getSetting("base_domain") ?? "",
+        baseNoCert: !!baseNoCert,
         originLocked: getCfConfig().originLocked,
         portsWarning: portsClosedWarning(getCfConfig().originLocked, await checkGatewayPorts()),
         oldNames: renderOldNamesOverview({
@@ -3612,12 +3628,27 @@ webRoutes.post("/domains/sync", async (c) => {
   if (!cloudflareApiForInstance()) return c.redirect("/domains?error=cf_off");
   if (!getTunnelId()) return c.redirect("/domains?error=tunnel");
   try {
+    // Hosts deeper than one level under their zone get no certificate from Universal SSL. Only an explicit
+    // confirmation (the page's "Publish anyway" form) lets them through; it is remembered per parent name.
+    if ((await c.req.parseBody())["confirm_deep_tls"] === "1") {
+      const api = cloudflareApiForInstance();
+      const deep = api ? await hostsWithoutCertificate(api, currentDesiredHosts().map((h) => h.host), listCfDomains(), getDeepAck()) : [];
+      if (deep.length > 0) {
+        const parents = [...new Set(deep.map((d) => d.parent))];
+        addDeepAck(parents);
+        logAudit(user.id, user.username, "cloudflare_deep_hosts_confirmed", { detail: parents.join(", ") });
+      }
+    }
     const res = await reconcileInstance(await getCloudflaredDocker());
     if (!res) return c.redirect("/domains?error=cf_off");
     const changed = (res.dns?.actions ?? []).filter((a) => a.kind === "create" || a.kind === "update" || a.kind === "delete").length - (res.dns?.failed.length ?? 0);
     logAudit(user.id, user.username, "cloudflare_synced", {
       detail: `${Math.max(changed, 0)} dns changed, access +${res.access?.created.length ?? 0}/~${res.access?.updated.length ?? 0}/-${res.access?.deleted.length ?? 0}, ${(res.dns?.actions ?? []).filter((a) => a.kind === "conflict").length} conflict(s), tunnel ${res.container}, ingress ${res.ingress}, ${res.errors.length} error(s)`,
     });
+    if ((res.dns?.blocked.length ?? 0) > 0) {
+      console.log(`Cloudflare sync: ${res.errors.join("; ")}`);
+      return c.redirect("/domains?error=deep_host#dns");
+    }
     if (res.errors.length > 0) {
       console.log(`Cloudflare sync: ${res.errors.join("; ")}`);
       return c.redirect("/domains?error=sync_partial");
@@ -3731,6 +3762,21 @@ webRoutes.post("/settings", async (c) => {
 
   const normalized = normalizeBaseDomain(input);
   if (!normalized) return c.redirect("/settings");
+
+  // `<sub>.<zone>` puts every app two levels under the zone, where Universal SSL has no certificate.
+  // Ask for an explicit confirmation before saving, unless ACM / Total TLS covers it.
+  if (isCfEnabled() && body["confirm_deep_tls"] !== "1") {
+    const api = cloudflareApiForInstance();
+    const domains = listCfDomains();
+    if (api && baseDomainZone(normalized, domains) && (await baseDomainLacksCertificate(api, normalized, domains, getDeepAck()))) {
+      return c.redirect(`/settings?error=deep_base&base=${encodeURIComponent(normalized)}#domain`);
+    }
+  }
+  if (body["confirm_deep_tls"] === "1" && isCfEnabled() && baseDomainZone(normalized, listCfDomains())) {
+    addDeepAck([normalized]);
+    const user = c.get("user");
+    logAudit(user.id, user.username, "cloudflare_deep_hosts_confirmed", { detail: `base domain ${normalized}` });
+  }
 
   setSetting("base_domain", normalized);
 

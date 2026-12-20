@@ -31,6 +31,8 @@ class FakeRedirectorDocker implements RedirectorDocker {
   async createAndStart(s: RedirectorSpec) { this.state = { running: true, image: s.image, configHash: s.configHash }; }
 }
 
+let fake: FakeCloudflare;
+
 beforeAll(async () => {
   migrate();
   const admin = await createUser("root", "pw-root-123456", "admin");
@@ -48,7 +50,7 @@ function mkApp(name: string, domain: string | null, extra: Record<string, unknow
 beforeEach(() => {
   setRedirectorDocker(new FakeRedirectorDocker());
   setCloudflaredDocker(new FakeCfDocker());
-  const fake = new FakeCloudflare();
+  fake = new FakeCloudflare();
   fake.zones = [{ id: "z1", name: "example.app" }];
   setCloudflareApiFactory(() => fake);
   saveCfSettings({ enabled: true, token: "t".repeat(40), accountId: "a".repeat(32), teamDomain: "work.cloudflareaccess.com", emailDomains: "example.org", originLocked: false });
@@ -179,6 +181,7 @@ describe("old dashboard names", () => {
 describe("the wildcard DNS warning", () => {
   it("is not shown for a base domain Cloudflare manages (with a tunnel); the Settings card says so instead", async () => {
     setSetting("cf_tunnel_id", "tun-1");
+    fake.certPacks["z1"] = [["example.app", "*.example.app"], ["*.apps.example.app"]]; // ACM covers the second level
     const r = await post("root", "/settings", [["base_domain", "apps.example.app"]]);
     expect(loc(r)).toBe("/settings?saved=1#domain"); // no dns_warning, no DNS lookup
     expect(getSetting("base_domain")).toBe("apps.example.app");
