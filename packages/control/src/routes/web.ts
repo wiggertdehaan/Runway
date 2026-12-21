@@ -276,6 +276,9 @@ import { DOMAIN_ERRORS, renderDomainsPage } from "../ui/domains.js";
 import { baseDomainZone } from "../cloudflare/domains.js";
 import { renderAppAccessCard, renderPublicPathsSection } from "../ui/app-access.js";
 import { checkIpRanges, checkPublicPaths, publicPathsAuditDetail } from "../cloudflare/public-paths.js";
+import { renderLearnBanner, renderLearningSection } from "../ui/public-learn.js";
+import { checkLearnHours, checkMinRequests, checkMode } from "../cloudflare/public-learn.js";
+import { addRefusedAddress, bannerItems, dismissProposal, learningView, lockProposal, startLearning, stopLearning, analyticsRight } from "../cloudflare/public-learn-run.js";
 import { parseEmailDomains } from "../cloudflare/config.js";
 import { addCfDomain, getCfDomain, listCfDomains, parseRoles, removeCfDomain, setCfDomainRoles } from "../cloudflare/domains.js";
 import { desiredHosts, syncDns } from "../cloudflare/dns.js";
@@ -1274,6 +1277,7 @@ webRoutes.get("/", async (c) => {
           </form>
         </div>
       </div>
+      ${isAdmin(user) && isCfEnabled() ? renderLearnBanner(bannerItems().map((b) => ({ ...b, name: getApp(b.appId)?.name ?? b.appId }))) : ""}
       ${!baseDomain && isAdmin(user) ? '<p class="hint">No base domain configured. <a href="/settings" style="color:var(--brand)">Set one in settings</a> to get automatic subdomains.</p>' : ""}
       ${c.req.query("trashed") ? '<div class="card" style="border-color:var(--ok);color:var(--ok);margin-bottom:1rem">The app was moved to the trash. Open the <strong>Deleted</strong> filter to restore it within 7 days.</div>' : ""}
       <div id="apps-live" hx-get="/partials/apps" hx-trigger="every 5s" hx-swap="innerHTML">
@@ -2250,6 +2254,7 @@ webRoutes.get("/apps/:id", async (c) => {
 
             ${isCfEnabled() ? renderAppAccessCard(app, isAdmin(user), c.req.query("error")) : ""}
             ${isCfEnabled() ? renderPublicPathsSection(app, isAdmin(user), c.req.query("error")) : ""}
+            ${isCfEnabled() ? renderLearningSection(app, learningView(app), isAdmin(user), c.req.query("error")) : ""}
 
             <div class="card" id="sso">
               <h2>SSO protection</h2>
@@ -2699,6 +2704,54 @@ webRoutes.post("/apps/:id/public-paths", async (c) => {
   logAudit(user.id, user.username, "app_public_paths_changed", { detail: publicPathsAuditDetail(updated ?? app) });
   routesChanged();
   return back("saved=1");
+});
+
+/** Learning mode for the IP list of the public paths. Administrators only; every handler answers with the same redirect shape. */
+function learnRoute(action: "start" | "stop" | "lock") {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return async (c: any) => {
+    if (!isCfEnabled()) return c.redirect("/");
+    const user = c.get("user");
+    const app = getApp(c.req.param("id") ?? "");
+    if (!app) return c.redirect("/");
+    const back = (q: string) => c.redirect(`/apps/${encodeURIComponent(app.id)}?${q}#public-learn`);
+    if (!isAdmin(user)) return back("error=cf_admin");
+    const body = await c.req.parseBody({ all: true });
+    const one = (k: string) => String(Array.isArray(body[k]) ? body[k][0] : (body[k] ?? ""));
+    const actor = { userId: user.id, username: user.username };
+    if (action === "start") {
+      const hours = checkLearnHours(one("hours"));
+      if (!hours.ok) return back(`error=pl_${hours.error}`);
+      const mode = checkMode(one("mode"));
+      if (!mode.ok) return back(`error=pl_${mode.error}`);
+      const min = checkMinRequests(one("min_requests"));
+      if (!min.ok) return back(`error=pl_${min.error}`);
+      const r = await startLearning(app, { hours: hours.hours, mode: mode.mode, minRequests: min.min }, actor);
+      return r.ok ? back("saved=1") : back(`error=pl_${r.error}`);
+    }
+    if (action === "stop") {
+      if (!stopLearning(app, actor) && !dismissProposal(app, actor)) return back("error=pl_not_learning");
+      return back("saved=1");
+    }
+    const raw = body["range"];
+    const chosen = raw === undefined ? [] : (Array.isArray(raw) ? raw : [raw]).map(String);
+    const r = lockProposal(app, chosen, actor);
+    return r.ok ? back("saved=1") : back(`error=pl_${r.error}`);
+  };
+}
+webRoutes.post("/apps/:id/public-paths/learn/start", learnRoute("start"));
+webRoutes.post("/apps/:id/public-paths/learn/stop", learnRoute("stop"));
+webRoutes.post("/apps/:id/public-paths/learn/lock", learnRoute("lock"));
+webRoutes.post("/apps/:id/public-paths/refused/add", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const app = getApp(c.req.param("id"));
+  if (!app) return c.redirect("/");
+  const back = (q: string) => c.redirect(`/apps/${encodeURIComponent(app.id)}?${q}#public-learn`);
+  if (!isAdmin(user)) return back("error=cf_admin");
+  const body = await c.req.parseBody();
+  const r = addRefusedAddress(app, String(body["ip"] ?? ""), { userId: user.id, username: user.username });
+  return r.ok ? back("saved=1") : back(`error=pl_${r.error === "too_many" ? "too_many" : "no_proposal"}`);
 });
 
 webRoutes.post("/apps/:id/sso/email/delete", async (c) => {
@@ -3437,7 +3490,7 @@ webRoutes.get("/settings", async (c) => {
 
 /** Short, fixed outcomes only: nothing a remote server said is put in a URL. */
 function cfTestText(code: string): string {
-  return code === "ok" ? "ok" : code === "off" ? "Store an API token first." : "Cloudflare did not accept the token. Check that it is active and not expired.";
+  return code === "ok" || code === "ok_analytics" || code === "ok_no_analytics" ? code : code === "off" ? "Store an API token first." : "Cloudflare did not accept the token. Check that it is active and not expired.";
 }
 
 /** Cloudflare settings (admin-only through the /settings/* guard). */
@@ -3516,8 +3569,12 @@ webRoutes.post("/settings/cloudflare/api-service-token", async (c) => {
 webRoutes.post("/settings/cloudflare/test", async (c) => {
   const token = getSetting("cf_api_token");
   if (!token) return c.redirect("/settings?cf_test=off#cloudflare");
-  const status = await cloudflareApiFor(token, getSetting("cf_account_id") || undefined).verifyToken();
-  return c.redirect(`/settings?cf_test=${status.ok ? "ok" : "bad"}#cloudflare`);
+  const api = cloudflareApiFor(token, getSetting("cf_account_id") || undefined);
+  const status = await api.verifyToken();
+  if (!status.ok) return c.redirect("/settings?cf_test=bad#cloudflare");
+  // The token works. Zone Analytics: Read is optional (learning mode uses it); say whether it is there.
+  const analytics = await analyticsRight(api);
+  return c.redirect(`/settings?cf_test=${analytics === null ? "ok" : analytics.ok ? "ok_analytics" : "ok_no_analytics"}#cloudflare`);
 });
 
 // ── Domains (Cloudflare) ─────────────────────────────────

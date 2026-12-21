@@ -51,6 +51,7 @@ export const UNAUDITED_READS: ReadonlySet<string> = new Set([
   "/api/v1/app/sso",
   "/api/v1/app/access",
   "/api/v1/app/public-paths", // path prefixes and IP ranges, no secrets
+  "/api/v1/app/public-paths/learning", // state, proposal and refused callers (addresses of visitors), no secrets
   "/api/v1/cloudflare", // domain names and roles, no secrets
   "/api/v1/app/skills",
   "/api/v1/app/deploys",

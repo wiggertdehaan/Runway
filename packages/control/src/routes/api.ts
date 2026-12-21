@@ -40,6 +40,8 @@ import {
 import { scopeCovers } from "../util/token-scopes.js";
 import { PUBLIC_PATHS_MESSAGES, checkIpRanges, checkPublicPaths, parseStoredList, publicPathsAuditDetail } from "../cloudflare/public-paths.js";
 import { routesChanged } from "../cloudflare/trigger.js";
+import { LEARN_MESSAGES, checkLearnHours, checkMinRequests, checkMode } from "../cloudflare/public-learn.js";
+import { addRefusedAddress, dismissProposal, learningView, lockProposal, startLearning, stopLearning } from "../cloudflare/public-learn-run.js";
 import { cleanDescription } from "../util/description.js";
 import { checkBasicAuthPassword, generatePassword } from "../util/basic-auth.js";
 import { failureStatus, restartApp, startApp, stopApp, trashApp, type LifecycleResult } from "../deploy/lifecycle.js";
@@ -1077,6 +1079,66 @@ apiRoutes.put("/app/public-paths", async (c) => {
   logAudit(actor.userId, actor.username, "app_public_paths_changed", { detail: publicPathsAuditDetail(updated) });
   routesChanged(); // wake the Cloudflare reconciler: the Access application follows within seconds
   return c.json(publicPathsView(updated));
+});
+
+// ── Learning mode for the IP list of the public paths ────────────
+type ApiActor = { kind: string; userId: string; username: string; role?: string; scope?: unknown };
+function learnAdmin(c: Parameters<typeof jsonBody>[0]): { actor: ApiActor } | { denied: Response } {
+  const actor = c.get("actor") as ApiActor;
+  if (!(actor.kind === "user-token" && actor.role === "admin" && scopeCovers(actor.scope as never, "admin"))) {
+    return { denied: c.json({ error: "Only an administrator (user token with the admin scope) can change public path learning." }, 403) };
+  }
+  return { actor };
+}
+const learnStatus = (error: string): 400 | 409 => (error === "hours" || error === "min_requests" || error === "mode" || error === "bad_ranges" ? 400 : 409);
+
+apiRoutes.get("/app/public-paths/learning", (c) => c.json({ app_id: c.get("app").id, cloudflare_enabled: isCfEnabled(), ...learningView(c.get("app")) }));
+
+apiRoutes.post("/app/public-paths/learning/start", async (c) => {
+  const a = learnAdmin(c);
+  if ("denied" in a) return a.denied;
+  const body = (await jsonBody(c)) ?? {};
+  const hours = checkLearnHours(body.hours);
+  if (!hours.ok) return c.json({ error: LEARN_MESSAGES[hours.error], code: hours.error }, 400);
+  const mode = checkMode(body.mode);
+  if (!mode.ok) return c.json({ error: LEARN_MESSAGES[mode.error], code: mode.error }, 400);
+  const min = checkMinRequests(body.min_requests);
+  if (!min.ok) return c.json({ error: LEARN_MESSAGES[min.error], code: min.error }, 400);
+  const r = await startLearning(c.get("app"), { hours: hours.hours, mode: mode.mode, minRequests: min.min }, a.actor);
+  if (!r.ok) return c.json({ error: LEARN_MESSAGES[r.error], code: r.error }, learnStatus(r.error));
+  return c.json({ app_id: c.get("app").id, cloudflare_enabled: true, ...learningView(c.get("app")) });
+});
+
+// Stops a running learning period, or throws a waiting proposal away. Nothing is changed in the list.
+apiRoutes.post("/app/public-paths/learning/stop", (c) => {
+  const a = learnAdmin(c);
+  if ("denied" in a) return a.denied;
+  const app = c.get("app");
+  if (!stopLearning(app, a.actor) && !dismissProposal(app, a.actor)) return c.json({ error: LEARN_MESSAGES.not_learning, code: "not_learning" }, 409);
+  return c.json({ app_id: app.id, cloudflare_enabled: isCfEnabled(), ...learningView(app) });
+});
+
+// Lock the waiting proposal (all of it, or only `ranges`, entries of the proposal).
+apiRoutes.post("/app/public-paths/learning/lock", async (c) => {
+  const a = learnAdmin(c);
+  if ("denied" in a) return a.denied;
+  const body = (await jsonBody(c)) ?? {};
+  const r = lockProposal(c.get("app"), body.ranges === undefined ? undefined : (body.ranges as string[]), a.actor);
+  if (!r.ok) return c.json({ error: LEARN_MESSAGES[r.error], code: r.error }, learnStatus(r.error));
+  routesChanged();
+  const app = getApp(c.get("app").id)!;
+  return c.json({ app_id: app.id, cloudflare_enabled: true, ip_ranges: r.ranges, ...learningView(app) });
+});
+
+// "Add this address": an address that was refused after locking joins the list.
+apiRoutes.post("/app/public-paths/refused/add", async (c) => {
+  const a = learnAdmin(c);
+  if ("denied" in a) return a.denied;
+  const body = (await jsonBody(c)) ?? {};
+  const r = addRefusedAddress(c.get("app"), String(body.ip ?? ""), a.actor);
+  if (!r.ok) return c.json({ error: r.error === "too_many" ? LEARN_MESSAGES.too_many : "That address is not in the list of refused callers.", code: r.error }, 409);
+  const app = getApp(c.get("app").id)!;
+  return c.json({ app_id: app.id, cloudflare_enabled: true, ip_ranges: r.ranges, ...learningView(app) });
 });
 
 apiRoutes.put("/app/access", async (c) => {

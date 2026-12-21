@@ -31,6 +31,7 @@ const RULES: Rule[] = [
   { re: /^\/apps\/[^/]+\/rollback\/[^/]+$/, action: "dashboard_rollback" },
   { re: /^\/apps\/[^/]+\/scan-threshold$/, action: "dashboard_scan_threshold_changed" },
   { re: /^\/apps\/[^/]+\/scan-floor-exempt$/, action: "dashboard_scan_floor_exempt_changed" },
+  { re: /^\/apps\/[^/]+\/public-paths\/(learn\/(start|stop|lock)|refused\/add)$/, action: "dashboard_public_learn_changed" },
   { re: /^\/apps\/[^/]+\/skills$/, action: "dashboard_skills_changed" },
   { re: /^\/settings$/, action: "dashboard_settings_changed" },
   { re: /^\/settings\/scan-floor$/, action: "dashboard_scan_floor_changed" },

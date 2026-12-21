@@ -213,6 +213,11 @@ for actions (configure, deploy, rollback). All paths are under
 | GET    | \`/app/sso\`                    | —                                                                                      |
 | PUT    | \`/app/sso\`                    | \`{"enabled":true,"allowed_emails":["a@b.com"]}\`                                       |
 | GET    | \`/app/public-paths\`          | — paths outside Cloudflare Access and their IP list                                      |
+| GET    | \`/app/public-paths/learning\` | — learning mode for the IP list: state, proposal, refused callers                        |
+| POST   | \`/app/public-paths/learning/start\` | \`{"hours":24,"mode":"proposal","min_requests":20}\` — administrator's user token only; see Public paths |
+| POST   | \`/app/public-paths/learning/stop\`  | — stop learning, or discard a waiting proposal                                      |
+| POST   | \`/app/public-paths/learning/lock\`  | \`{"ranges":["203.0.113.7"]}\` (optional subset) — lock the waiting proposal           |
+| POST   | \`/app/public-paths/refused/add\`    | \`{"ip":"198.51.100.9"}\` — add a refused address to the locked list                  |
 | PUT    | \`/app/public-paths\`          | \`{"paths":["/api/webhook/"],"ip_ranges":["203.0.113.0/24"]}\` — administrator's user token only; see Public paths |
 | GET    | \`/app/scan\`                   | —                                                                                      |
 | GET    | \`/app/deploys?limit=20\`       | —                                                                                      |
@@ -687,6 +692,24 @@ CIDR, at most 50) limits who may use the paths; Cloudflare refuses other address
 Empty or left out = any address. \`[]\` for \`paths\` removes the exception. The change reaches
 Cloudflare within seconds; it goes away with Access switched off or the app deleted. Old
 names never serve these paths (they redirect).
+
+**Learning the IP list.** Instead of guessing the callers' addresses, watch them first:
+\`POST /api/v1/app/public-paths/learning/start {"hours":24,"mode":"proposal","min_requests":20}\`
+(1 hour to 14 days; administrator's user token). Access does not change while learning. Runway
+records, per public path, the caller's address, request count, first/last seen, network (ASN) and
+country and the answer codes. Source: Cloudflare analytics (the address Cloudflare saw; needs the
+token right Zone, Analytics: Read; counts are Cloudflare's estimates, collected hourly), otherwise
+the origin check, which only sees callers that come through the tunnel (\`source_note\` says so).
+At the end there is a proposal: exact addresses, grouped into a /24 (IPv4) or /48 (IPv6) only when
+at least 3 addresses sit in that block, never broader; addresses that only got error answers are left
+out; the existing list stays. \`mode: "proposal"\` (default) waits for \`POST .../learning/lock\`
+(all of it, or \`{"ranges":[...]}\` entries from the proposal); \`mode: "auto"\` locks at the end when at
+least \`min_requests\` requests (default 20) and one address were seen, otherwise it leaves a proposal.
+\`GET /api/v1/app/public-paths/learning\` shows the state. After locking, Runway keeps watching: callers
+outside the list are shown as \`refusals\` (address, network, count, answers) with a warning on the app
+page and the dashboard, because senders in a cloud often have more outgoing addresses than one day
+shows. \`POST /api/v1/app/public-paths/refused/add {"ip":"..."}\` adds one. Watching refusals needs
+Zone Analytics: Read. Everything is in the audit log and the event feed (\`public_*\` codes).
 
 ## Health check
 

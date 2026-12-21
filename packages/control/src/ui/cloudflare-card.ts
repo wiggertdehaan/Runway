@@ -70,7 +70,11 @@ export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | nul
   const test =
     opts.test === "ok"
       ? '<p class="hint" style="color:var(--ok)">Connection works: the token is active.</p>'
-      : opts.test
+      : opts.test === "ok_analytics"
+        ? '<p class="hint" style="color:var(--ok)">Connection works: the token is active and can read Zone Analytics (learning mode for public paths uses the real visitor addresses).</p>'
+        : opts.test === "ok_no_analytics"
+          ? '<p class="hint" style="color:var(--ok)">Connection works: the token is active.</p><p class="hint">It cannot read Zone Analytics. Learning mode for public paths then only sees callers that come through the tunnel. Add the right Zone, Analytics: Read to use Cloudflare\'s own figures.</p>'
+          : opts.test
         ? `<p class="error">${esc(opts.test)}</p>`
         : "";
   return `<div class="card" id="cloudflare">
@@ -122,6 +126,7 @@ export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | nul
           <li>Zone, DNS: edit</li>
           <li>Account, Cloudflare Tunnel: edit</li>
           <li>Account, Access: apps and policies: edit</li>
+          <li>Zone, Analytics: read (optional, for learning the IP list of public paths)</li>
         </ul>
         <p class="hint">For the zones and the account you use. The service token option below also needs Access: service tokens edit.</p>
       </div>

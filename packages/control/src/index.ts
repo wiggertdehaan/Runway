@@ -26,6 +26,7 @@ import { startActivityTailer } from "./deploy/activity-tailer.js";
 import { startPeriodicScanner } from "./deploy/periodic-scanner.js";
 import { startCachePruner } from "./deploy/cache-pruner.js";
 import { startRebuildScheduler } from "./deploy/rebuild-scheduler.js";
+import { startPublicLearnMonitor } from "./cloudflare/public-learn-run.js";
 import { startQuarantineMonitor } from "./deploy/quarantine.js";
 import { startHealthWatch } from "./deploy/health-watch.js";
 import { startHostMetrics } from "./host/collector.js";
@@ -176,6 +177,9 @@ startGatewayNetworkReconciler({
   appIds: () => new Set(listAllApps().map((a) => a.id)),
   log: (m) => console.log(m),
 });
+
+// Learning mode for the IP list of public paths (collects hourly, ends the period, watches refusals).
+startPublicLearnMonitor();
 
 // Optional Cloudflare tunnel: does nothing at all unless it is switched on in Settings.
 startCloudflareReconciler({

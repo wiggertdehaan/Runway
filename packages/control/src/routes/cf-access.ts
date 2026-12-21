@@ -14,6 +14,8 @@ import { listCfDomains } from "../cloudflare/domains.js";
 import { cachedJwksFetcher, verifyAccessJwt, type JwksFetcher } from "../cloudflare/jwt.js";
 import { getApp } from "../db/apps.js";
 import { isPublicPath, parseStoredList } from "../cloudflare/public-paths.js";
+import { recordOriginHit } from "../cloudflare/public-learn-run.js";
+import { cloudflareVisitorIp } from "../middleware/rate-limit.js";
 
 let fetchKeys: JwksFetcher = cachedJwksFetcher();
 export function setAppJwksFetcher(f: JwksFetcher | null): void {
@@ -32,7 +34,11 @@ cfAccessRoutes.get("/auth/cf-access/:appId", async (c) => {
     if (!name) return c.text("Forbidden", 403);
     // A public path (an administrator's exception, its own check in the app): Cloudflare lets it through
     // without a login, so there is no JWT to ask for. Traefik passes the original address in X-Forwarded-Uri.
-    if (isPublicPath(c.req.header("x-forwarded-uri"), parseStoredList(app.public_paths))) return c.body(null, 200);
+    if (isPublicPath(c.req.header("x-forwarded-uri"), parseStoredList(app.public_paths))) {
+      // Learning with the origin fallback: note who calls (the address only counts when it provably came through the tunnel).
+      recordOriginHit(app, c.req.header("x-forwarded-uri"), cloudflareVisitorIp(c), c.req.header("cf-ipcountry") ?? null);
+      return c.body(null, 200);
+    }
     if (!aud) return c.text("Access is not set up for this app yet. Try again in a minute.", 503);
     const r = await verifyAccessJwt(c.req.header("cf-access-jwt-assertion"), { teamDomain: team, aud, fetchKeys });
     return r.ok ? c.body(null, 200) : c.text("Forbidden", 403);

@@ -1,4 +1,4 @@
-import { DNS_COMMENT, type CfAccessApp, type CfAccessSpec, type CfIngressRule, type CfDnsRecord, type CfTokenStatus, type CfTunnel, type CfZone, type CloudflareApi } from "./api.js";
+import { DNS_COMMENT, type CfTrafficQuery, type CfTrafficRow, type CfAccessApp, type CfAccessSpec, type CfIngressRule, type CfDnsRecord, type CfTokenStatus, type CfTunnel, type CfZone, type CloudflareApi } from "./api.js";
 
 interface FakeRecord extends CfDnsRecord {
   zoneId: string;
@@ -17,7 +17,21 @@ export class FakeCloudflare implements CloudflareApi {
   /** Host names per active certificate pack, by zone id; `certPacksFail` makes the call refuse (no permission). */
   certPacks: Record<string, string[][]> = {};
   certPacksFail = false;
+  /** Zone Analytics: the answer of checkAnalytics, the rows pathTraffic returns (filtered by the caller's function), a failure switch. */
+  analytics: CfTokenStatus = { ok: true, message: "Zone Analytics can be read." };
+  trafficFn: (q: CfTrafficQuery) => CfTrafficRow[] = () => [];
+  trafficFail: string | null = null;
   private seq = 0;
+
+  async checkAnalytics(zoneId: string) {
+    this.calls.push(`checkAnalytics ${zoneId}`);
+    return this.analytics;
+  }
+  async pathTraffic(q: CfTrafficQuery) {
+    this.calls.push(`pathTraffic ${q.host} ${q.prefix} ${q.since.toISOString()} ${q.until.toISOString()}`);
+    if (this.trafficFail) throw new Error(this.trafficFail);
+    return this.trafficFn(q);
+  }
 
   async verifyToken() {
     this.calls.push("verifyToken");
