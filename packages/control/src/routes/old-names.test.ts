@@ -218,6 +218,112 @@ describe("serving an old name (instead of redirecting)", () => {
   });
 });
 
+describe("a 'serve' name must turn into a redirect the moment the app stops being public (no 404 gap)", () => {
+  const SERVE = "serve.apps.example.org";
+  const redirectsToApp = () => {
+    const routes = routesFile();
+    const serialized = JSON.stringify(routes);
+    if (!serialized.includes(`https://locatie.example.app$1`)) return false;
+
+    const hosts: string[] = [];
+    const visit = (value: unknown) => {
+      if (typeof value === "string") {
+        try {
+          hosts.push(new URL(value).host);
+        } catch {
+          // not a URL; ignore
+        }
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item);
+        return;
+      }
+      if (value && typeof value === "object") {
+        for (const v of Object.values(value as Record<string, unknown>)) visit(v);
+      }
+    };
+
+    visit(routes);
+    return hosts.includes(SERVE);
+  };
+
+  async function servingPublicApp() {
+    cfOn();
+    updateApp(appId, { cf_access: 0 } as never);
+    expect((await api("PUT", "/app/old-names", { host: SERVE, mode: "serve" })).status).toBe(200);
+    expect(routesFile()).toBeNull(); // served by the app's own router, no redirect yet
+  }
+
+  it("REST: PUT /app/access {enabled:true} writes the redirect route right away", async () => {
+    await servingPublicApp();
+    expect((await api("PUT", "/app/access", { enabled: true })).status).toBe(200);
+    expect(servedOldNamesFor(appId)).toEqual([]);
+    expect(redirectsToApp()).toBe(true);
+  });
+
+  it("dashboard: the Access form does the same", async () => {
+    await servingPublicApp();
+    const { createSession } = await import("../db/sessions.js");
+    const root = db.prepare("SELECT id FROM users WHERE username = 'root'").get() as { id: string };
+    const t = createSession(root.id).token;
+    const r = await app.request(`/apps/${appId}/cf-access`, {
+      method: "POST",
+      headers: { cookie: `runway_session=${t}; runway_csrf=c`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ enabled: "1", domains: "", _csrf: "c" }).toString(),
+    });
+    expect(r.headers.get("location")).toContain("saved=1");
+    expect(redirectsToApp()).toBe(true);
+  });
+
+  it("single sign-on switched on (REST and dashboard) writes the redirect route right away", async () => {
+    // Cloudflare off: a plain app serves its old name; SSO then makes it a redirect.
+    expect((await api("PUT", "/app/old-names", { host: SERVE, mode: "serve" })).status).toBe(200);
+    expect(routesFile()).toBeNull();
+    const { setSetting } = await import("../db/settings.js");
+    setSetting("oauth_google_client_id", "id");
+    setSetting("oauth_google_client_secret", "secret");
+    const r = await api("PUT", "/app/sso", { enabled: true, allowed_emails: ["a@example.org"] });
+    expect(r.status).toBe(200);
+    expect(redirectsToApp()).toBe(true);
+    // and back: serving again once SSO is off
+    updateApp(appId, { sso_enabled: 0 } as never);
+    await syncOldNames();
+    expect(routesFile()).toBeNull();
+    const { createSession } = await import("../db/sessions.js");
+    const root = db.prepare("SELECT id FROM users WHERE username = 'root'").get() as { id: string };
+    const t = createSession(root.id).token;
+    await app.request(`/apps/${appId}/sso`, {
+      method: "POST",
+      headers: { cookie: `runway_session=${t}; runway_csrf=c`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ enabled: "1", _csrf: "c" }).toString(),
+    });
+    expect(redirectsToApp()).toBe(true);
+    deleteSetting("oauth_google_client_id");
+    deleteSetting("oauth_google_client_secret");
+  });
+
+  it("switching Cloudflare on in Settings (which makes the app non-public) writes the redirect route right away", async () => {
+    expect((await api("PUT", "/app/old-names", { host: SERVE, mode: "serve" })).status).toBe(200);
+    expect(routesFile()).toBeNull();
+    const fake = new FakeCloudflare();
+    fake.zones = [{ id: "z1", name: "example.app" }];
+    setCloudflareApiFactory(() => fake);
+    setCloudflaredDocker(new FakeCfDocker());
+    const { createSession } = await import("../db/sessions.js");
+    const root = db.prepare("SELECT id FROM users WHERE username = 'root'").get() as { id: string };
+    const t = createSession(root.id).token;
+    const r = await app.request("/settings/cloudflare", {
+      method: "POST",
+      headers: { cookie: `runway_session=${t}; runway_csrf=c`, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ enabled: "1", api_token: "t".repeat(40), account_id: "a".repeat(32), team_domain: "work.cloudflareaccess.com", email_domains: "example.org", _csrf: "c" }).toString(),
+    });
+    expect(r.headers.get("location")).toContain("saved=1");
+    expect(servedOldNamesFor(appId)).toEqual([]);
+    expect(redirectsToApp()).toBe(true);
+  });
+});
+
 describe("with Cloudflare on and the ports closed: the redirector", () => {
   it("takes the names over: the gateway writes nothing, the redirector gets a Caddyfile and starts", async () => {
     await api("PUT", "/app/old-names", { host: "old.apps.example.org" });

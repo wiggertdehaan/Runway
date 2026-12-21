@@ -1022,6 +1022,8 @@ apiRoutes.put("/app/sso", async (c) => {
     });
   }
 
+  // SSO turns "serve" into "redirect" for the old names (their sign-in is bound to the current name): follow now.
+  await syncOldNames();
   return c.json({
     app_id: updated.id,
     sso_enabled: !!updated.sso_enabled,
@@ -1178,6 +1180,8 @@ apiRoutes.put("/app/access", async (c) => {
       ssoEnabled: !!updated.sso_enabled,
     });
   }
+  // What the old names do depends on Access (serve only for a public app): redirect routes follow now, not at the next hourly sync.
+  await syncOldNames();
   return c.json(accessView(updated));
 });
 

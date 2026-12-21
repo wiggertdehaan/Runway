@@ -2641,6 +2641,7 @@ webRoutes.post("/apps/:id/sso", async (c) => {
       ssoEnabled: !!updated.sso_enabled,
     });
   }
+  await syncOldNames(); // SSO on: old names redirect instead of serving
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1#sso`);
 });
 
@@ -2680,6 +2681,8 @@ webRoutes.post("/apps/:id/cf-access", async (c) => {
       ssoEnabled: !!app.sso_enabled,
     });
   }
+  // Making the app non-public turns "serve" old names into redirects: write those routes now.
+  await syncOldNames();
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1#cloudflare`);
 });
 
@@ -3524,6 +3527,8 @@ webRoutes.post("/settings/cloudflare", async (c) => {
     // Names of what changed, never values (the token is a secret).
     logAudit(user.id, user.username, "cloudflare_settings_changed", { detail: res.changed.join(", ") });
   }
+  // Cloudflare on/off and "ports closed" decide who answers old names and whether they serve: follow now.
+  await syncOldNames();
   return c.redirect("/settings?saved=1#cloudflare");
 });
 
