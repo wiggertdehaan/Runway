@@ -20,6 +20,8 @@ export interface LearningRow {
   watch: number;
   watch_polled_until: string | null;
   last_error: string | null;
+  /** JSON list of Cloudflare dimensions the plan does not give. */
+  unavailable: string | null;
 }
 
 export function getLearning(appId: string): LearningRow | undefined {
@@ -33,9 +35,9 @@ export function listLearning(): LearningRow[] {
 /** Insert or replace the whole row of an app. */
 export function putLearning(r: LearningRow): void {
   db.prepare(
-    `INSERT OR REPLACE INTO public_learning (app_id, state, mode, min_requests, hours, started_at, ends_at, finished_at, source, polled_until, outcome, proposal, watch, watch_polled_until, last_error)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(r.app_id, r.state, r.mode, r.min_requests, r.hours, r.started_at, r.ends_at, r.finished_at, r.source, r.polled_until, r.outcome, r.proposal, r.watch, r.watch_polled_until, r.last_error);
+    `INSERT OR REPLACE INTO public_learning (app_id, state, mode, min_requests, hours, started_at, ends_at, finished_at, source, polled_until, outcome, proposal, watch, watch_polled_until, last_error, unavailable)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(r.app_id, r.state, r.mode, r.min_requests, r.hours, r.started_at, r.ends_at, r.finished_at, r.source, r.polled_until, r.outcome, r.proposal, r.watch, r.watch_polled_until, r.last_error, r.unavailable);
 }
 
 export function patchLearning(appId: string, patch: Partial<Omit<LearningRow, "app_id">>): void {

@@ -1,5 +1,5 @@
 import { appAccessSpec, appUsesAccess } from "./access.js";
-import type { CloudflareApi } from "./api.js";
+import type { CfTokenStatus, CloudflareApi } from "./api.js";
 import { cloudflareApiForInstance, isCfEnabled } from "./config.js";
 import { domainForHost, listCfDomains } from "./domains.js";
 import {
@@ -73,7 +73,7 @@ function hostsOf(app: App): Array<{ host: string; zoneId: string }> {
 }
 
 /** Can the stored token read Zone Analytics? Checked against the first managed zone; null when there is no token or zone. */
-export async function analyticsRight(api: CloudflareApi | null = cloudflareApiForInstance()): Promise<{ ok: boolean; message: string } | null> {
+export async function analyticsRight(api: CloudflareApi | null = cloudflareApiForInstance()): Promise<CfTokenStatus | null> {
   const zone = listCfDomains()[0];
   if (!api || !zone) return null;
   try {
@@ -121,6 +121,7 @@ export async function startLearning(
     watch: prev?.watch ?? 0,
     watch_polled_until: prev?.watch_polled_until ?? null,
     last_error: null,
+    unavailable: null,
   };
   clearTraffic(app.id, "learn_cf");
   clearTraffic(app.id, "learn_origin");
@@ -215,12 +216,14 @@ function finishLearning(app: App, row: LearningRow, now: number): void {
 
 // ── Polling Cloudflare ────────────────────────────────────────────
 
-async function fetchWindow(api: CloudflareApi, app: App, from: Date, to: Date, only: (t: Traffic) => Traffic | null): Promise<Traffic[]> {
+async function fetchWindow(api: CloudflareApi, app: App, from: Date, to: Date, only: (t: Traffic) => Traffic | null, missing: Set<string>): Promise<Traffic[]> {
   const prefixes = parseStoredList(app.public_paths);
   const out: Traffic[] = [];
   for (const { host, zoneId } of hostsOf(app)) {
     for (const prefix of prefixes) {
-      for (const r of await api.pathTraffic({ zoneId, host, prefix, since: from, until: to })) {
+      const answer = await api.pathTraffic({ zoneId, host, prefix, since: from, until: to });
+      for (const m of answer.unavailable) missing.add(m);
+      for (const r of answer.rows) {
         const path = prefixOfPath(r.path, prefixes);
         const ip = normaliseIp(r.ip);
         if (!path || !ip || r.count <= 0) continue;
@@ -253,17 +256,46 @@ function refusedOnly(ranges: string[]): (t: Traffic) => Traffic | null {
 
 /** Poll [cursor, target) in chunks; returns the new cursor and the error that stopped it, if any. */
 async function pollRange(api: CloudflareApi, app: App, cursorMs: number, targetMs: number, kind: TrafficKind, only: (t: Traffic) => Traffic | null): Promise<{ cursor: number; error: string | null }> {
+  const missing = new Set<string>();
+  try {
+    return await pollChunks(api, app, cursorMs, targetMs, kind, only, missing);
+  } finally {
+    rememberMissing(app.id, missing);
+  }
+}
+
+async function pollChunks(api: CloudflareApi, app: App, cursorMs: number, targetMs: number, kind: TrafficKind, only: (t: Traffic) => Traffic | null, missing: Set<string>): Promise<{ cursor: number; error: string | null }> {
   let cursor = cursorMs;
   while (cursor < targetMs) {
     const end = Math.min(targetMs, cursor + MAX_CHUNK_MS);
     try {
-      addTraffic(app.id, kind, await fetchWindow(api, app, new Date(cursor), new Date(end), only));
+      addTraffic(app.id, kind, await fetchWindow(api, app, new Date(cursor), new Date(end), only, missing));
     } catch (err) {
       return { cursor, error: (err instanceof Error ? err.message : "Request failed.").slice(0, 300) };
     }
     cursor = end;
   }
   return { cursor, error: null };
+}
+
+/** Keep the union of the dimensions the plan has refused, for the source note. */
+function rememberMissing(appId: string, missing: Set<string>): void {
+  if (missing.size === 0) return;
+  const row = getLearning(appId);
+  if (!row) return;
+  const all = new Set([...parseStoredList(row.unavailable), ...missing]);
+  patchLearning(appId, { unavailable: JSON.stringify([...all].sort()) });
+}
+
+/** What the plan does not give, in words (for the UI and the API). */
+export function planNote(unavailable: string[]): string | null {
+  const has = (n: string) => unavailable.includes(n);
+  const lost: string[] = [];
+  if (has("clientAsn")) lost.push("AS number not available on this Cloudflare plan (so no network name either)");
+  else if (has("clientASNDescription")) lost.push("network name not available on this Cloudflare plan");
+  if (has("clientCountryName")) lost.push("country not available on this Cloudflare plan");
+  if (has("edgeResponseStatus")) lost.push("answer codes not available on this Cloudflare plan (every address is treated as a caller)");
+  return lost.length ? `${lost.join("; ")}.` : null;
 }
 
 const ms = (iso: string | null): number => {
@@ -408,7 +440,7 @@ export function learningView(app: App): LearningView {
     finished_at: row?.finished_at ?? null,
     outcome: row?.outcome ?? null,
     source: row?.source ?? null,
-    source_note: row?.source === "origin" ? ORIGIN_NOTE : null,
+    source_note: row?.source === "origin" ? ORIGIN_NOTE : planNote(parseStoredList(row?.unavailable)),
     last_error: row?.last_error ?? null,
     proposal,
     watching,

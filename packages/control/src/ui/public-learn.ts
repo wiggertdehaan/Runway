@@ -43,6 +43,7 @@ export function renderLearningSection(app: Pick<App, "id" | "public_paths" | "pu
     parts.push(`<p><span class="badge badge-building">learning</span> Since ${esc(utc(v.started_at))}, until ${esc(utc(v.ends_at))}. Access does not change while learning.
       ${v.mode === "auto" ? `At the end the list is locked automatically if at least ${v.min_requests} requests were seen.` : "At the end a proposal waits for approval."}</p>
       <p class="hint">${v.source === "graphql" ? "Source: Cloudflare analytics (the address Cloudflare saw). Counts are Cloudflare's estimates and arrive hourly." : esc(v.source_note ?? "")}</p>
+      ${v.source === "graphql" && v.source_note ? `<p class="hint">${esc(v.source_note)}</p>` : ""}
       <p>So far: <strong>${p?.items.reduce((n, i) => n + i.addresses.length, 0) ?? 0}</strong> address(es), <strong>${p?.requests ?? 0}</strong> request(s).</p>`);
     if (p && p.items.length) parts.push(`<table>${HEAD}<tbody>${p.items.map((i) => itemRow(i, false)).join("")}</tbody></table>`);
     if (admin) parts.push(`<form method="POST" action="/apps/${id}/public-paths/learn/stop"><button type="submit" class="secondary" style="width:auto">Stop learning</button></form>`);

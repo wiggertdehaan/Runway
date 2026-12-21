@@ -3493,7 +3493,7 @@ webRoutes.get("/settings", async (c) => {
 
 /** Short, fixed outcomes only: nothing a remote server said is put in a URL. */
 function cfTestText(code: string): string {
-  return code === "ok" || code === "ok_analytics" || code === "ok_no_analytics" ? code : code === "off" ? "Store an API token first." : "Cloudflare did not accept the token. Check that it is active and not expired.";
+  return code === "ok" || code === "ok_analytics" || code === "ok_analytics_partial" || code === "ok_no_analytics" ? code : code === "off" ? "Store an API token first." : "Cloudflare did not accept the token. Check that it is active and not expired.";
 }
 
 /** Cloudflare settings (admin-only through the /settings/* guard). */
@@ -3579,7 +3579,7 @@ webRoutes.post("/settings/cloudflare/test", async (c) => {
   if (!status.ok) return c.redirect("/settings?cf_test=bad#cloudflare");
   // The token works. Zone Analytics: Read is optional (learning mode uses it); say whether it is there.
   const analytics = await analyticsRight(api);
-  return c.redirect(`/settings?cf_test=${analytics === null ? "ok" : analytics.ok ? "ok_analytics" : "ok_no_analytics"}#cloudflare`);
+  return c.redirect(`/settings?cf_test=${analytics === null ? "ok" : analytics.ok ? (analytics.unavailable?.length ? "ok_analytics_partial" : "ok_analytics") : "ok_no_analytics"}#cloudflare`);
 });
 
 // ── Domains (Cloudflare) ─────────────────────────────────

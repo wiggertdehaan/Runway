@@ -303,6 +303,25 @@ describe("the learning period (Cloudflare source)", () => {
   });
 });
 
+describe("a plan that does not give every field", () => {
+  it("collects what it can, tells the admin what is missing, and Test connection says so", async () => {
+    turnOn();
+    fake.unavailable = ["clientAsn", "clientASNDescription"];
+    rowsOf = () => [{ ...rowFor("203.0.113.5", 6), asn: null, asnName: null }];
+    await startLearning(cur(), { hours: 1, mode: "proposal", minRequests: 20 }, SYSTEM, T0, fake);
+    await publicLearnTick(T0 + H + 6 * 60_000, fake);
+    expect(getLearning(appId)!.last_error).toBeNull();
+    const v = learningView(cur());
+    expect(v.source).toBe("graphql");
+    expect(v.source_note).toContain("AS number not available on this Cloudflare plan");
+    expect(v.proposal?.items[0]).toMatchObject({ range: "203.0.113.5", asns: [] });
+    fake.analytics = { ok: true, message: "x", unavailable: ["clientAsn"] };
+    expect(loc(await post("root", "/settings/cloudflare/test"))).toBe("/settings?cf_test=ok_analytics_partial#cloudflare");
+    const html = await (await app.request("/settings?cf_test=ok_analytics_partial", { headers: { cookie: `runway_session=${sessions.root}` } })).text();
+    expect(html).toContain("does not give every detail");
+  });
+});
+
 describe("manual lock", () => {
   it("locks the chosen entries and keeps the existing list", async () => {
     turnOn(["/api/webhook"], ["192.0.2.0/24"]);

@@ -72,7 +72,9 @@ export function renderCloudflareCard(cfg: CfConfig, opts: { error?: string | nul
       ? '<p class="hint" style="color:var(--ok)">Connection works: the token is active.</p>'
       : opts.test === "ok_analytics"
         ? '<p class="hint" style="color:var(--ok)">Connection works: the token is active and can read Zone Analytics (learning mode for public paths uses the real visitor addresses).</p>'
-        : opts.test === "ok_no_analytics"
+        : opts.test === "ok_analytics_partial"
+          ? '<p class="hint" style="color:var(--ok)">Connection works: the token is active and can read Zone Analytics, but this Cloudflare plan does not give every detail (for example the AS number). Learning mode still works and says what is missing.</p>'
+          : opts.test === "ok_no_analytics"
           ? '<p class="hint" style="color:var(--ok)">Connection works: the token is active.</p><p class="hint">It cannot read Zone Analytics. Learning mode for public paths then only sees callers that come through the tunnel. Add the right Zone, Analytics: Read to use Cloudflare\'s own figures.</p>'
           : opts.test
         ? `<p class="error">${esc(opts.test)}</p>`

@@ -35,4 +35,7 @@ export function ensurePublicLearnTables(database: DatabaseSync): void {
       PRIMARY KEY (app_id, kind, path, ip)
     );
   `);
+  // Added in 0.77.1: dimensions the Cloudflare plan does not give (JSON list), shown in the source note.
+  const cols = database.prepare(`PRAGMA table_info(public_learning)`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === "unavailable")) database.exec(`ALTER TABLE public_learning ADD COLUMN unavailable TEXT`);
 }
