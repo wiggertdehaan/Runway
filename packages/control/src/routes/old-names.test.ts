@@ -220,32 +220,14 @@ describe("serving an old name (instead of redirecting)", () => {
 
 describe("a 'serve' name must turn into a redirect the moment the app stops being public (no 404 gap)", () => {
   const SERVE = "serve.apps.example.org";
+  // The redirect route must match the old host exactly (Traefik rule Host(`...`)) and point at the app's address.
   const redirectsToApp = () => {
     const routes = routesFile();
-    const serialized = JSON.stringify(routes);
-    if (!serialized.includes(`https://locatie.example.app$1`)) return false;
-
-    const hosts: string[] = [];
-    const visit = (value: unknown) => {
-      if (typeof value === "string") {
-        try {
-          hosts.push(new URL(value).host);
-        } catch {
-          // not a URL; ignore
-        }
-        return;
-      }
-      if (Array.isArray(value)) {
-        for (const item of value) visit(item);
-        return;
-      }
-      if (value && typeof value === "object") {
-        for (const v of Object.values(value as Record<string, unknown>)) visit(v);
-      }
-    };
-
-    visit(routes);
-    return hosts.includes(SERVE);
+    if (!routes) return false;
+    const routers = Object.values((routes.http?.routers ?? {}) as Record<string, { rule?: string }>);
+    const hosts = routers.flatMap((r) => [...(r.rule ?? "").matchAll(/Host\(`([^`]+)`\)/g)].map((m) => m[1]));
+    const targets = Object.values((routes.http?.middlewares ?? {}) as Record<string, { redirectRegex?: { replacement?: string } }>).map((m) => m.redirectRegex?.replacement);
+    return hosts.includes(SERVE) && targets.includes("https://locatie.example.app$1");
   };
 
   async function servingPublicApp() {

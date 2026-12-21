@@ -77,6 +77,12 @@ export const EVENT_CODES = {
   app_deleted: { type: "lifecycle", severity: "info", summary: "The app was moved to the trash. It can be restored for 7 days." },
   app_restored: { type: "lifecycle", severity: "info", summary: "The app was restored from the trash (stopped)." },
   app_purged: { type: "lifecycle", severity: "info", summary: "The app was removed for good." },
+  // public paths: learning who calls them, locking the IP list, refused callers afterwards
+  public_learn_started: { type: "security", severity: "info", summary: "Learning started: watching who calls the public paths." },
+  public_learn_proposal: { type: "security", severity: "warning", summary: "Learning ended. A proposed IP list for the public paths waits for approval." },
+  public_learn_no_result: { type: "security", severity: "info", summary: "Learning ended without a list that could be locked automatically." },
+  public_locked: { type: "security", severity: "info", summary: "The IP list of the public paths was locked." },
+  public_refused: { type: "security", severity: "warning", summary: "Callers outside the IP list were refused on the public paths." },
   // quarantine exemptions
   exemption_expiring: { type: "exception", severity: "warning", summary: "A quarantine exemption ends within 3 days." },
   exemption_expired: { type: "exception", severity: "warning", summary: "A quarantine exemption has ended." },
@@ -298,6 +304,7 @@ function seeFor(code: EventCode): string[] {
   if (type === "deploy") return ["GET /api/v1/app/deploys", "GET /api/v1/app/logs"];
   if (type === "health") return ["GET /api/v1/app/status", "GET /api/v1/app/logs"];
   if (type === "rebuild" || type === "dependency") return ["GET /api/v1/app/deploys", "GET /api/v1/app/scan"];
+  if (code.startsWith("public_")) return ["GET /api/v1/app/public-paths/learning"];
   if (type === "security") return ["GET /api/v1/app/scan"];
   return ["GET /api/v1/app"];
 }

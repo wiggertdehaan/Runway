@@ -352,6 +352,16 @@ export class RunwayClient {
     return this.request("/app/public-paths", { method: "PUT", body: JSON.stringify(body) });
   }
 
+  /** Learning mode for the IP list of the public paths: state, proposal and refused callers. */
+  async getPublicLearning(): Promise<Record<string, unknown>> {
+    return this.request("/app/public-paths/learning");
+  }
+
+  async publicLearningAction(action: "start" | "stop" | "lock" | "add_refused", body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const path = action === "add_refused" ? "/app/public-paths/refused/add" : `/app/public-paths/learning/${action}`;
+    return this.request(path, { method: "POST", body: JSON.stringify(body) });
+  }
+
   async getCloudflare(): Promise<{ enabled: boolean; tunnel_id: string | null; domains: Array<{ name: string; roles: string[] }>; allowed_email_domains: string[] }> {
     return this.request("/cloudflare");
   }

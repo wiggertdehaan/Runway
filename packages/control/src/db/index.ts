@@ -1,4 +1,5 @@
 import { ensureEventsTables } from "./events-schema.js";
+import { ensurePublicLearnTables } from "./public-learn-schema.js";
 import { ensureHostTables } from "../host/schema.js";
 import { ensureCloudflareTables } from "../cloudflare/schema.js";
 import { createHash } from "node:crypto";
@@ -670,6 +671,7 @@ export function migrate() {
   }
   ensureUserTokensTable(db);
   ensureEventsTables(db);
+  ensurePublicLearnTables(db);
   ensureHostTables(db);
   ensureCloudflareTables(db);
 

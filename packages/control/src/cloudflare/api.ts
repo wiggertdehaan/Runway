@@ -73,9 +73,34 @@ export interface CfTunnel {
   name: string;
 }
 
+/** One group of Cloudflare's HTTP request analytics: who called which path, with what answer. */
+export interface CfTrafficRow {
+  ip: string;
+  asn: number | null;
+  asnName: string | null;
+  country: string | null;
+  status: number;
+  path: string;
+  /** Cloudflare's (sampled, scaled) request count. */
+  count: number;
+}
+
+export interface CfTrafficQuery {
+  zoneId: string;
+  host: string;
+  /** Path prefix, e.g. /api/webhook (matched as a prefix; the caller narrows to whole segments). */
+  prefix: string;
+  since: Date;
+  until: Date;
+}
+
 export interface CloudflareApi {
   /** Is the token valid and active? */
   verifyToken(): Promise<CfTokenStatus>;
+  /** Can the token read Zone Analytics (GraphQL) for this zone? */
+  checkAnalytics(zoneId: string): Promise<CfTokenStatus>;
+  /** Request analytics grouped by client address, status and path for one host and path prefix. */
+  pathTraffic(q: CfTrafficQuery): Promise<CfTrafficRow[]>;
   /** Zones the token can see (for the account, when an account id is set). */
   listZones(): Promise<CfZone[]>;
   /** CNAME records Runway manages in a zone (the ones carrying DNS_COMMENT). */
@@ -197,6 +222,32 @@ export function createCloudflareApi(
     return body;
   }
 
+  /** One GraphQL query on httpRequestsAdaptiveGroups of a zone. Refusals (no right) come back as CloudflareError 403. */
+  async function graphql(zoneId: string, args: string, selection: string): Promise<Array<Record<string, unknown>>> {
+    if (!/^[0-9a-f]{32}$/i.test(zoneId)) throw new CloudflareError("Not a Cloudflare zone id.", 400);
+    const query = `query { viewer { zones(filter: {zoneTag: "${zoneId}"}) { httpRequestsAdaptiveGroups(${args}) { ${selection} } } } }`;
+    const res = await fetchImpl(`${BASE}/graphql`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${opts.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ query }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    let body: { data?: { viewer?: { zones?: Array<{ httpRequestsAdaptiveGroups?: Array<Record<string, unknown>> }> } } | null; errors?: Array<{ message?: string }> | null } | undefined;
+    try {
+      body = (await res.json()) as typeof body;
+    } catch {
+      /* not JSON */
+    }
+    if (!res.ok || body?.errors?.length) {
+      const msg = body?.errors?.map((e) => e.message).filter(Boolean).join("; ") || `Cloudflare answered HTTP ${res.status}`;
+      const denied = res.status === 401 || res.status === 403 || /authoriz|permission|not have access|does not have/i.test(msg);
+      throw new CloudflareError(denied ? `The token cannot read Zone Analytics (${msg})` : msg, denied ? 403 : res.status || 400);
+    }
+    const zone = body?.data?.viewer?.zones?.[0];
+    if (!zone) throw new CloudflareError("The token cannot read Zone Analytics for this zone (zone not visible).", 403);
+    return zone.httpRequestsAdaptiveGroups ?? [];
+  }
+
   const acct = () => {
     if (!opts.accountId) throw new CloudflareError("No account id is set.");
     return encodeURIComponent(opts.accountId);
@@ -216,6 +267,46 @@ export function createCloudflareApi(
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : "Request failed." };
       }
+    },
+    async checkAnalytics(zoneId) {
+      const end = new Date(Date.now() - 10 * 60_000);
+      try {
+        await graphql(zoneId, `limit: 1, filter: {datetime_geq: "${new Date(end.getTime() - 3600_000).toISOString()}", datetime_lt: "${end.toISOString()}"}`, "count");
+        return { ok: true, message: "Zone Analytics can be read." };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : "Request failed." };
+      }
+    },
+    async pathTraffic(q) {
+      if (!/^[A-Za-z0-9.-]{1,253}$/.test(q.host) || !/^[A-Za-z0-9\-_.~/:@!$&'()+,;=]{1,200}$/.test(q.prefix)) return [];
+      const filter =
+        `datetime_geq: "${q.since.toISOString()}", datetime_lt: "${q.until.toISOString()}", ` +
+        `clientRequestHTTPHost: "${q.host}", clientRequestPath_like: "${q.prefix}%"`;
+      const fields = "count dimensions { clientIP clientAsn clientCountryName edgeResponseStatus clientRequestPath";
+      let groups: Array<Record<string, unknown>>;
+      try {
+        groups = await graphql(q.zoneId, `limit: 10000, filter: {${filter}}, orderBy: [count_DESC]`, `${fields} clientASNDescription }`);
+      } catch (err) {
+        // Not every plan or schema version offers the AS description: ask again without it, same rights needed.
+        if (!(err instanceof CloudflareError) || err.status === 401 || err.status === 403) throw err;
+        groups = await graphql(q.zoneId, `limit: 10000, filter: {${filter}}, orderBy: [count_DESC]`, `${fields} }`);
+      }
+      return groups.flatMap((g) => {
+        const d = (g.dimensions ?? {}) as Record<string, unknown>;
+        if (typeof d.clientIP !== "string") return [];
+        const asn = d.clientAsn === undefined || d.clientAsn === null ? null : Number(d.clientAsn);
+        return [
+          {
+            ip: d.clientIP,
+            asn: Number.isFinite(asn) ? asn : null,
+            asnName: typeof d.clientASNDescription === "string" && d.clientASNDescription ? d.clientASNDescription : null,
+            country: typeof d.clientCountryName === "string" && d.clientCountryName ? d.clientCountryName : null,
+            status: Number(d.edgeResponseStatus) || 0,
+            path: typeof d.clientRequestPath === "string" ? d.clientRequestPath : q.prefix,
+            count: Number(g.count) || 0,
+          },
+        ];
+      });
     },
     async listZones() {
       const zones: CfZone[] = [];
