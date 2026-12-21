@@ -220,7 +220,33 @@ describe("serving an old name (instead of redirecting)", () => {
 
 describe("a 'serve' name must turn into a redirect the moment the app stops being public (no 404 gap)", () => {
   const SERVE = "serve.apps.example.org";
-  const redirectsToApp = () => JSON.stringify(routesFile()).includes(`https://locatie.example.app$1`) && JSON.stringify(routesFile()).includes(SERVE);
+  const redirectsToApp = () => {
+    const routes = routesFile();
+    const serialized = JSON.stringify(routes);
+    if (!serialized.includes(`https://locatie.example.app$1`)) return false;
+
+    const hosts: string[] = [];
+    const visit = (value: unknown) => {
+      if (typeof value === "string") {
+        try {
+          hosts.push(new URL(value).host);
+        } catch {
+          // not a URL; ignore
+        }
+        return;
+      }
+      if (Array.isArray(value)) {
+        for (const item of value) visit(item);
+        return;
+      }
+      if (value && typeof value === "object") {
+        for (const v of Object.values(value as Record<string, unknown>)) visit(v);
+      }
+    };
+
+    visit(routes);
+    return hosts.includes(SERVE);
+  };
 
   async function servingPublicApp() {
     cfOn();
