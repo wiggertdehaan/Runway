@@ -38,6 +38,8 @@ import {
   revokeUserToken,
 } from "../db/user-tokens.js";
 import { scopeCovers } from "../util/token-scopes.js";
+import { PUBLIC_PATHS_MESSAGES, checkIpRanges, checkPublicPaths, parseStoredList, publicPathsAuditDetail } from "../cloudflare/public-paths.js";
+import { routesChanged } from "../cloudflare/trigger.js";
 import { cleanDescription } from "../util/description.js";
 import { checkBasicAuthPassword, generatePassword } from "../util/basic-auth.js";
 import { failureStatus, restartApp, startApp, stopApp, trashApp, type LifecycleResult } from "../deploy/lifecycle.js";
@@ -1038,6 +1040,44 @@ function accessView(app: App) {
 }
 
 apiRoutes.get("/app/access", (c) => c.json(accessView(c.get("app"))));
+
+// Paths of the app that stay outside Access (a webhook with its own key), optionally for a list of IP ranges only.
+// Setting them is as weighty as making the app public, so: an administrator's user token, never an app key.
+function publicPathsView(app: App) {
+  return {
+    app_id: app.id,
+    cloudflare_enabled: isCfEnabled(),
+    access: appUsesAccess(app),
+    paths: parseStoredList(app.public_paths),
+    ip_ranges: parseStoredList(app.public_ip_ranges),
+  };
+}
+
+apiRoutes.get("/app/public-paths", (c) => c.json(publicPathsView(c.get("app"))));
+
+apiRoutes.put("/app/public-paths", async (c) => {
+  const app = c.get("app");
+  if (!isCfEnabled()) return c.json({ error: "Cloudflare is not switched on for this Runway." }, 409);
+  const actor = c.get("actor");
+  if (!(actor.kind === "user-token" && actor.role === "admin" && scopeCovers(actor.scope, "admin"))) {
+    return c.json({ error: "Only an administrator (user token with the admin scope) can set public paths." }, 403);
+  }
+  const body = await jsonBody(c);
+  if (!body || typeof body !== "object") return c.json({ error: "Invalid JSON body" }, 400);
+  const paths = body.paths === undefined ? { ok: true as const, paths: parseStoredList(app.public_paths) } : checkPublicPaths(body.paths);
+  if (!paths.ok) return c.json({ error: PUBLIC_PATHS_MESSAGES[paths.error], code: paths.error, value: paths.value }, 400);
+  const ips = body.ip_ranges === undefined ? { ok: true as const, ranges: parseStoredList(app.public_ip_ranges) } : checkIpRanges(body.ip_ranges);
+  if (!ips.ok) return c.json({ error: PUBLIC_PATHS_MESSAGES[ips.error], code: ips.error, value: ips.value }, 400);
+  const updated = updateApp(app.id, {
+    public_paths: paths.paths.length ? JSON.stringify(paths.paths) : null,
+    // An IP list without paths means nothing: drop it with the paths.
+    public_ip_ranges: paths.paths.length && ips.ranges.length ? JSON.stringify(ips.ranges) : null,
+  });
+  if (!updated) return c.json({ error: "App not found" }, 404);
+  logAudit(actor.userId, actor.username, "app_public_paths_changed", { detail: publicPathsAuditDetail(updated) });
+  routesChanged(); // wake the Cloudflare reconciler: the Access application follows within seconds
+  return c.json(publicPathsView(updated));
+});
 
 apiRoutes.put("/app/access", async (c) => {
   const app = c.get("app");

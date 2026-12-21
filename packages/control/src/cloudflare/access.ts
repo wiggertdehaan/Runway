@@ -3,6 +3,7 @@ import { db } from "../db/index.js";
 import { ACCESS_NAME_PREFIX, type CfAccessSpec, type CloudflareApi } from "./api.js";
 import { parseEmailDomains } from "./config.js";
 import { domainForHost, type CfDomain } from "./domains.js";
+import { parseStoredList } from "./public-paths.js";
 
 /** Paths of the dashboard host that have their own token check and must not sit behind a browser login. */
 export const DASHBOARD_BYPASS_PATHS = ["/api/v1", "/mcp", "/llms.txt"] as const;
@@ -55,6 +56,7 @@ export function specHash(spec: CfAccessSpec): string {
     t: spec.serviceTokenId ?? "",
     e: [...spec.emailDomains].sort(),
     i: [...spec.allowedIdps].sort(),
+    ...(spec.ipRanges?.length ? { r: [...spec.ipRanges].sort() } : {}),
   };
   return createHash("sha256").update(JSON.stringify(norm)).digest("hex");
 }
@@ -146,6 +148,9 @@ export interface AccessApp {
   status: string;
   cf_access: number | null;
   cf_access_domains: string | null;
+  /** JSON list of public path prefixes and of IP ranges (see public-paths.ts). */
+  public_paths?: string | null;
+  public_ip_ranges?: string | null;
 }
 
 /** Access is the default for every app once Cloudflare is on; 0 is a deliberate "public". */
@@ -178,4 +183,25 @@ export function appAccessSpec(app: AccessApp, domains: CfDomain[], inherited: Ac
 /** The name an app's Access application has, if it has one. */
 export function appAccessName(app: AccessApp, domains: CfDomain[]): string | null {
   return appAccessSpec(app, domains, { emailDomains: [], allowedIdps: [] })?.name ?? null;
+}
+
+/**
+ * The second Access application of an app with public paths: its hosts + each path prefix as destinations, a
+ * bypass policy (everyone, or only the listed IP ranges). Access picks the most specific destination, so it wins
+ * on those paths and the app's own login application keeps the rest. Only exists while the app itself uses Access
+ * (an app that is public needs no exception) and has at least one path.
+ */
+export function appPublicPathsSpec(app: AccessApp, domains: CfDomain[]): CfAccessSpec | null {
+  const main = appAccessSpec(app, domains, { emailDomains: [], allowedIdps: [] });
+  const paths = parseStoredList(app.public_paths);
+  if (!main || paths.length === 0) return null;
+  const ips = parseStoredList(app.public_ip_ranges);
+  return {
+    name: accessName(main.destinations[0]!, " (public)"),
+    destinations: main.destinations.flatMap((h) => paths.map((p) => `${h}${p}`)),
+    decision: "bypass",
+    emailDomains: [],
+    allowedIdps: [],
+    ...(ips.length > 0 ? { ipRanges: ips } : {}),
+  };
 }

@@ -5,7 +5,7 @@ import { listApps } from "../db/apps.js";
 import type { CloudflareApi } from "./api.js";
 import { CLOUDFLARED_CONTAINER, INTERNAL_NETWORK, cloudflaredImage, ensureCloudflared, type CloudflaredDocker, type CloudflaredOutcome } from "./cloudflared.js";
 import { cloudflareApiForInstance, getCfConfig, isCfEnabled } from "./config.js";
-import { appAccessSpec, dashboardAccessSpecs, syncAccess, type AccessSyncResult } from "./access.js";
+import { appAccessSpec, appPublicPathsSpec, dashboardAccessSpecs, syncAccess, type AccessSyncResult } from "./access.js";
 import { desiredHosts, syncDns, type DnsSyncResult } from "./dns.js";
 import { listCfDomains, type CfDomain } from "./domains.js";
 import { getDeepAck } from "./ssl-ack.js";
@@ -18,7 +18,7 @@ export interface ReconcileInput {
   docker: CloudflaredDocker;
   domains: CfDomain[];
   dashboardHost?: string | null;
-  apps: Array<{ domain: string | null; custom_domain: string | null; status: string; cf_access: number | null; cf_access_domains: string | null }>;
+  apps: Array<{ domain: string | null; custom_domain: string | null; status: string; cf_access: number | null; cf_access_domains: string | null; public_paths?: string | null; public_ip_ranges?: string | null }>;
   tunnelId: string;
   tunnelToken: string;
   image?: string;
@@ -67,6 +67,9 @@ export async function reconcileCloudflare(i: ReconcileInput): Promise<ReconcileR
       if (a.status === "quarantined") continue;
       const spec = appAccessSpec(a, i.domains, i.access);
       if (spec && !specs.some((x) => x.name === spec.name)) specs.push(spec);
+      // Paths the app checks itself (a webhook): a second application, bypass, only for those paths.
+      const pub = appPublicPathsSpec(a, i.domains);
+      if (pub && !specs.some((x) => x.name === pub.name)) specs.push(pub);
     }
     res.access = await syncAccess(i.api, specs, i.domains);
     for (const f of res.access.failed) res.errors.push(`access ${f.name}: ${f.message}`);

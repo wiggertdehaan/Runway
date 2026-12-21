@@ -212,6 +212,8 @@ for actions (configure, deploy, rollback). All paths are under
 | PUT    | \`/app/basic-auth\`             | \`{"enabled":true,"username":"…","password":"…"}\` (12+ chars; leave \`password\` out and Runway generates one and returns it once as \`generated_password\`) or \`{"enabled":false}\` |
 | GET    | \`/app/sso\`                    | —                                                                                      |
 | PUT    | \`/app/sso\`                    | \`{"enabled":true,"allowed_emails":["a@b.com"]}\`                                       |
+| GET    | \`/app/public-paths\`          | — paths outside Cloudflare Access and their IP list                                      |
+| PUT    | \`/app/public-paths\`          | \`{"paths":["/api/webhook/"],"ip_ranges":["203.0.113.0/24"]}\` — administrator's user token only; see Public paths |
 | GET    | \`/app/scan\`                   | —                                                                                      |
 | GET    | \`/app/deploys?limit=20\`       | —                                                                                      |
 | GET    | \`/app/deploys/:id/scan\`       | —                                                                                      |
@@ -670,6 +672,21 @@ and is refused unless the app is public (Cloudflare Access off, no single
 sign-on). While old names exist, ports 80/443 cannot simply be closed: with
 Cloudflare on and "ports closed" set, a separate minimal redirector container
 holds them and only redirects. \`GET /api/v1/app/old-names\` shows who answers.
+
+### Public paths (Cloudflare Access exception)
+
+With Cloudflare on, an app sits behind a login. A caller that cannot sign in (a webhook of
+another platform) can be let through on specific paths:
+\`PUT /api/v1/app/public-paths {"paths":["/api/webhook/"],"ip_ranges":["203.0.113.0/24"]}\`.
+Only an administrator's user token (admin scope) may set it; an app key cannot. **The app
+must check those paths itself** (a key in the query, a signature): whoever may reach them is
+straight in the app, nothing else guards them. A prefix covers everything below it
+(\`/api/webhook/\` covers \`/api/webhook/nl/x?key=…\`, not \`/api/webhooks\`); at most 10, no
+wildcards, \`/\` alone is refused (that is "make the app public"). \`ip_ranges\` (IPv4/IPv6,
+CIDR, at most 50) limits who may use the paths; Cloudflare refuses other addresses on them.
+Empty or left out = any address. \`[]\` for \`paths\` removes the exception. The change reaches
+Cloudflare within seconds; it goes away with Access switched off or the app deleted. Old
+names never serve these paths (they redirect).
 
 ## Health check
 

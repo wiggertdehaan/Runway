@@ -396,6 +396,13 @@ export function migrate() {
   if (!appCols.some((c) => c.name === "cf_access_domains")) {
     db.exec(`ALTER TABLE apps ADD COLUMN cf_access_domains TEXT`);
   }
+  // Public path prefixes (outside Access) and an optional IP list for them: JSON lists, NULL = none.
+  if (!appCols.some((c) => c.name === "public_paths")) {
+    db.exec(`ALTER TABLE apps ADD COLUMN public_paths TEXT`);
+  }
+  if (!appCols.some((c) => c.name === "public_ip_ranges")) {
+    db.exec(`ALTER TABLE apps ADD COLUMN public_ip_ranges TEXT`);
+  }
   if (!appCols.some((c) => c.name === "sso_enabled")) {
     db.exec(
       `ALTER TABLE apps ADD COLUMN sso_enabled INTEGER NOT NULL DEFAULT 0`

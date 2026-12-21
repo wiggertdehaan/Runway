@@ -274,7 +274,8 @@ import { identityErrorFromQuery, renderInstanceCard, renderMark } from "../ui/in
 import { cfErrorFromQuery, renderCloudflareCard } from "../ui/cloudflare-card.js";
 import { DOMAIN_ERRORS, renderDomainsPage } from "../ui/domains.js";
 import { baseDomainZone } from "../cloudflare/domains.js";
-import { renderAppAccessCard } from "../ui/app-access.js";
+import { renderAppAccessCard, renderPublicPathsSection } from "../ui/app-access.js";
+import { checkIpRanges, checkPublicPaths, publicPathsAuditDetail } from "../cloudflare/public-paths.js";
 import { parseEmailDomains } from "../cloudflare/config.js";
 import { addCfDomain, getCfDomain, listCfDomains, parseRoles, removeCfDomain, setCfDomainRoles } from "../cloudflare/domains.js";
 import { desiredHosts, syncDns } from "../cloudflare/dns.js";
@@ -2248,6 +2249,7 @@ webRoutes.get("/apps/:id", async (c) => {
             </div>
 
             ${isCfEnabled() ? renderAppAccessCard(app, isAdmin(user), c.req.query("error")) : ""}
+            ${isCfEnabled() ? renderPublicPathsSection(app, isAdmin(user), c.req.query("error")) : ""}
 
             <div class="card" id="sso">
               <h2>SSO protection</h2>
@@ -2674,6 +2676,29 @@ webRoutes.post("/apps/:id/cf-access", async (c) => {
     });
   }
   return c.redirect(`/apps/${encodeURIComponent(app.id)}?saved=1#cloudflare`);
+});
+
+/** Public paths of one app (outside Access, own check in the app), optionally for an IP list only. Administrators only. */
+webRoutes.post("/apps/:id/public-paths", async (c) => {
+  if (!isCfEnabled()) return c.redirect("/");
+  const user = c.get("user");
+  const app = getApp(c.req.param("id"));
+  if (!app) return c.redirect("/");
+  const back = (q: string) => c.redirect(`/apps/${encodeURIComponent(app.id)}?${q}#public-paths`);
+  if (!isAdmin(user)) return back("error=cf_admin");
+  const body = await c.req.parseBody();
+  const lines = (k: string) => String(body[k] ?? "").split(/[\r\n,;]+/).map((s) => s.trim()).filter(Boolean);
+  const paths = checkPublicPaths(lines("paths"));
+  if (!paths.ok) return back(`error=pp_${paths.error}`);
+  const ips = checkIpRanges(lines("ip_ranges"));
+  if (!ips.ok) return back(`error=pp_${ips.error}`);
+  const updated = updateApp(app.id, {
+    public_paths: paths.paths.length ? JSON.stringify(paths.paths) : null,
+    public_ip_ranges: paths.paths.length && ips.ranges.length ? JSON.stringify(ips.ranges) : null,
+  });
+  logAudit(user.id, user.username, "app_public_paths_changed", { detail: publicPathsAuditDetail(updated ?? app) });
+  routesChanged();
+  return back("saved=1");
 });
 
 webRoutes.post("/apps/:id/sso/email/delete", async (c) => {
