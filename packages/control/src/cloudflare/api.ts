@@ -45,6 +45,8 @@ export interface CfAccessSpec {
   emailDomains: string[];
   /** Identity providers (ids) offered at login. Empty = all that are enabled. */
   allowedIdps: string[];
+  /** For bypass: only these IP addresses / CIDR ranges are let through (empty = everyone). */
+  ipRanges?: string[];
 }
 
 export interface CfAccessApp {
@@ -140,10 +142,14 @@ export function accessBody(spec: CfAccessSpec): Record<string, unknown> {
       : {}),
     policies: [
       {
-        name: allow ? "Runway: allowed e-mail domains" : "Runway: no login (own token check)",
+        name: allow ? "Runway: allowed e-mail domains" : spec.ipRanges?.length ? "Runway: no login, listed IP ranges only (own check)" : "Runway: no login (own token check)",
         decision: allow ? "allow" : "bypass",
         precedence: 1,
-        include: allow ? spec.emailDomains.map((domain) => ({ email_domain: { domain } })) : [{ everyone: {} }],
+        include: allow
+          ? spec.emailDomains.map((domain) => ({ email_domain: { domain } }))
+          : spec.ipRanges?.length
+            ? spec.ipRanges.map((ip) => ({ ip: { ip } }))
+            : [{ everyone: {} }],
       },
     ],
   };

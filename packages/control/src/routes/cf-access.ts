@@ -13,6 +13,7 @@ import { getCfConfig, isCfEnabled } from "../cloudflare/config.js";
 import { listCfDomains } from "../cloudflare/domains.js";
 import { cachedJwksFetcher, verifyAccessJwt, type JwksFetcher } from "../cloudflare/jwt.js";
 import { getApp } from "../db/apps.js";
+import { isPublicPath, parseStoredList } from "../cloudflare/public-paths.js";
 
 let fetchKeys: JwksFetcher = cachedJwksFetcher();
 export function setAppJwksFetcher(f: JwksFetcher | null): void {
@@ -29,6 +30,9 @@ cfAccessRoutes.get("/auth/cf-access/:appId", async (c) => {
     const name = appAccessName(app, listCfDomains());
     const aud = name ? getAccessAud(name) : undefined;
     if (!name) return c.text("Forbidden", 403);
+    // A public path (an administrator's exception, its own check in the app): Cloudflare lets it through
+    // without a login, so there is no JWT to ask for. Traefik passes the original address in X-Forwarded-Uri.
+    if (isPublicPath(c.req.header("x-forwarded-uri"), parseStoredList(app.public_paths))) return c.body(null, 200);
     if (!aud) return c.text("Access is not set up for this app yet. Try again in a minute.", 503);
     const r = await verifyAccessJwt(c.req.header("cf-access-jwt-assertion"), { teamDomain: team, aud, fetchKeys });
     return r.ok ? c.body(null, 200) : c.text("Forbidden", 403);

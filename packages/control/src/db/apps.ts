@@ -65,6 +65,10 @@ export interface App {
   cf_access: number | null;
   /** Own list of allowed e-mail domains (comma separated). Empty = the instance's list. */
   cf_access_domains: string | null;
+  /** JSON list of path prefixes that stay outside Cloudflare Access (admin only); NULL = none. */
+  public_paths: string | null;
+  /** JSON list of IP ranges those paths are limited to; NULL = everyone. */
+  public_ip_ranges: string | null;
   auto_rebuild: number;
   auto_patch_base: number;
   auto_minor_base: number;
@@ -369,6 +373,8 @@ type UpdatableAppFields = Partial<
     | "sso_enabled"
     | "cf_access"
     | "cf_access_domains"
+    | "public_paths"
+    | "public_ip_ranges"
     | "auto_rebuild"
     | "auto_patch_base"
     | "auto_minor_base"

@@ -953,6 +953,38 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
   );
 
   tool(
+    "runway_get_public_paths",
+    "Show the public paths of the app: path prefixes that stay OUTSIDE Cloudflare Access (only on a Runway with Cloudflare switched on), and the IP ranges they are limited to (empty = any address).",
+    {},
+    async (client) => ({ content: [{ type: "text", text: JSON.stringify(await client.getPublicPaths(), null, 2) }] })
+  );
+
+  tool(
+    "runway_set_public_paths",
+    "Set the public paths of the app: path prefixes (like /api/webhook/) that need no Cloudflare login because a caller that cannot sign in (a webhook) uses them. " +
+      "THE APP MUST CHECK THESE PATHS ITSELF (a key or signature): whoever may reach them is straight in the app. A prefix covers everything below it; no wildcards, at most 10, '/' alone is refused. " +
+      "ip_ranges (IPv4/IPv6 addresses or CIDR) limits who may use the paths; empty = any address. Replaces the lists you pass; an empty paths list removes the exception. " +
+      "Needs an administrator's user token with the admin scope; an app key cannot do it.",
+    {
+      paths: z.array(z.string()).optional().describe('Path prefixes, e.g. ["/api/webhook/"]. Omit to keep, [] to remove all.'),
+      ip_ranges: z.array(z.string()).optional().describe('Allowed source IPs or CIDR ranges, e.g. ["203.0.113.0/24"]. Omit to keep, [] for any address.'),
+    },
+    async (client, { paths, ip_ranges }) => {
+      const r = await client.setPublicPaths(paths, ip_ranges);
+      return {
+        content: [
+          {
+            type: "text",
+            text: r.paths.length
+              ? `Public paths: ${r.paths.join(", ")} (${r.ip_ranges.length ? `only from ${r.ip_ranges.join(", ")}` : "from any address"}). The app must check these itself.`
+              : "No public paths: everything of the app is behind Access.",
+          },
+        ],
+      };
+    }
+  );
+
+  tool(
     "runway_cloudflare",
     "Show the Cloudflare setup of a Runway server: whether it is on, the tunnel, and the managed domains with their roles (dashboard, apps, own). Needs a user token with the admin scope.",
     {},

@@ -338,6 +338,20 @@ export class RunwayClient {
     return this.request("/app/access", { method: "PUT", body: JSON.stringify(body) });
   }
 
+  async getPublicPaths(): Promise<{ app_id: string; cloudflare_enabled: boolean; access: boolean; paths: string[]; ip_ranges: string[] }> {
+    return this.request("/app/public-paths");
+  }
+
+  async setPublicPaths(
+    paths?: string[],
+    ipRanges?: string[]
+  ): Promise<{ app_id: string; cloudflare_enabled: boolean; access: boolean; paths: string[]; ip_ranges: string[] }> {
+    const body: Record<string, unknown> = {};
+    if (paths !== undefined) body.paths = paths;
+    if (ipRanges !== undefined) body.ip_ranges = ipRanges;
+    return this.request("/app/public-paths", { method: "PUT", body: JSON.stringify(body) });
+  }
+
   async getCloudflare(): Promise<{ enabled: boolean; tunnel_id: string | null; domains: Array<{ name: string; roles: string[] }>; allowed_email_domains: string[] }> {
     return this.request("/cloudflare");
   }
