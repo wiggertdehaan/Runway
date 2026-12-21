@@ -11,6 +11,8 @@ export interface CfZone {
 
 export interface CfTokenStatus {
   ok: boolean;
+  /** Analytics check: dimensions this zone's plan does not offer (the rest works). */
+  unavailable?: string[];
   /** Human-readable reason when not ok. Never contains the token. */
   message: string;
 }
@@ -99,8 +101,11 @@ export interface CloudflareApi {
   verifyToken(): Promise<CfTokenStatus>;
   /** Can the token read Zone Analytics (GraphQL) for this zone? */
   checkAnalytics(zoneId: string): Promise<CfTokenStatus>;
-  /** Request analytics grouped by client address, status and path for one host and path prefix. */
-  pathTraffic(q: CfTrafficQuery): Promise<CfTrafficRow[]>;
+  /**
+   * Request analytics grouped by client address, status and path for one host and path prefix. Dimensions the zone's
+   * plan does not offer are left out (and named in `unavailable`); the rows then carry null for them.
+   */
+  pathTraffic(q: CfTrafficQuery): Promise<{ rows: CfTrafficRow[]; unavailable: string[] }>;
   /** Zones the token can see (for the account, when an account id is set). */
   listZones(): Promise<CfZone[]>;
   /** CNAME records Runway manages in a zone (the ones carrying DNS_COMMENT). */
@@ -180,8 +185,12 @@ export function accessBody(spec: CfAccessSpec): Record<string, unknown> {
   };
 }
 
+/** What learning mode asks Cloudflare for per request group; a plan may refuse some of it (see `dimensions`). */
+export const TRAFFIC_DIMENSIONS = ["clientIP", "clientAsn", "clientASNDescription", "clientCountryName", "edgeResponseStatus", "clientRequestPath"] as const;
+const MAX_FIELD_RETRIES = 4;
+
 export class CloudflareError extends Error {
-  constructor(message: string, readonly status?: number) {
+  constructor(message: string, readonly status?: number, /** A GraphQL field the zone's plan does not give (not a rights problem). */ readonly fieldName?: string) {
     super(message);
     this.name = "CloudflareError";
   }
@@ -240,12 +249,44 @@ export function createCloudflareApi(
     }
     if (!res.ok || body?.errors?.length) {
       const msg = body?.errors?.map((e) => e.message).filter(Boolean).join("; ") || `Cloudflare answered HTTP ${res.status}`;
-      const denied = res.status === 401 || res.status === 403 || /authoriz|permission|not have access|does not have/i.test(msg);
+      // A field the plan does not give ("zone 'x' does not have access to the field 'clientasn' from the path") is
+      // not a rights problem of the token: say which field, and let the caller ask again without it.
+      const field = /does not have access to the field '([^']+)'/i.exec(msg)?.[1] ?? /cannot query field "([^"]+)"/i.exec(msg)?.[1];
+      if (field) throw new CloudflareError(msg, 400, field);
+      const denied = res.status === 401 || res.status === 403 || /not authori[sz]ed|authentication error|permission|does not have access to the (path|zone)/i.test(msg);
       throw new CloudflareError(denied ? `The token cannot read Zone Analytics (${msg})` : msg, denied ? 403 : res.status || 400);
     }
     const zone = body?.data?.viewer?.zones?.[0];
     if (!zone) throw new CloudflareError("The token cannot read Zone Analytics for this zone (zone not visible).", 403);
     return zone.httpRequestsAdaptiveGroups ?? [];
+  }
+
+  /**
+   * httpRequestsAdaptiveGroups with the usual dimensions. When the plan refuses a dimension, ask again without it (an
+   * AS number takes its description with it), at most MAX_FIELD_RETRIES times. A filter field the plan refuses, or the
+   * address itself, is an error in plain words (never "the token cannot read").
+   */
+  async function dimensions(zoneId: string, args: string): Promise<{ groups: Array<Record<string, unknown>>; unavailable: string[] }> {
+    let dims = [...TRAFFIC_DIMENSIONS];
+    const unavailable: string[] = [];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return { groups: await graphql(zoneId, args, `count dimensions { ${dims.join(" ")} }`), unavailable };
+      } catch (err) {
+        const field = err instanceof CloudflareError ? err.fieldName : undefined;
+        if (!field || attempt >= MAX_FIELD_RETRIES) throw err;
+        const lc = field.toLowerCase();
+        if (/^(datetime|clientrequesthttphost|clientrequestpath)_/.test(lc)) {
+          throw new CloudflareError(`Cloudflare does not allow filtering on '${field}' for this zone on its plan, so the callers of a path cannot be listed.`, 400, field);
+        }
+        const gone = dims.filter((d) => d.toLowerCase() === lc || (lc === "clientasn" && d === "clientASNDescription"));
+        if (gone.length === 0 || gone.includes("clientIP")) {
+          throw new CloudflareError(`Cloudflare does not give '${field}' on this zone's plan, so the callers cannot be listed.`, 400, field);
+        }
+        dims = dims.filter((d) => !gone.includes(d));
+        unavailable.push(...gone);
+      }
+    }
   }
 
   const acct = () => {
@@ -270,28 +311,22 @@ export function createCloudflareApi(
     },
     async checkAnalytics(zoneId) {
       const end = new Date(Date.now() - 10 * 60_000);
+      const since = new Date(end.getTime() - 3600_000);
       try {
-        await graphql(zoneId, `limit: 1, filter: {datetime_geq: "${new Date(end.getTime() - 3600_000).toISOString()}", datetime_lt: "${end.toISOString()}"}`, "count");
-        return { ok: true, message: "Zone Analytics can be read." };
+        // The same dimensions and filter fields learning mode uses, so a plan limit shows here and not in a learning period.
+        const r = await dimensions(zoneId, `limit: 1, filter: {datetime_geq: "${since.toISOString()}", datetime_lt: "${end.toISOString()}", clientRequestPath_like: "/%"}`);
+        return { ok: true, message: r.unavailable.length ? `Zone Analytics can be read, but this plan does not give: ${r.unavailable.join(", ")}.` : "Zone Analytics can be read.", ...(r.unavailable.length ? { unavailable: r.unavailable } : {}) };
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : "Request failed." };
       }
     },
     async pathTraffic(q) {
-      if (!/^[A-Za-z0-9.-]{1,253}$/.test(q.host) || !/^[A-Za-z0-9\-_.~/:@!$&'()+,;=]{1,200}$/.test(q.prefix)) return [];
+      if (!/^[A-Za-z0-9.-]{1,253}$/.test(q.host) || !/^[A-Za-z0-9\-_.~/:@!$&'()+,;=]{1,200}$/.test(q.prefix)) return { rows: [], unavailable: [] };
       const filter =
         `datetime_geq: "${q.since.toISOString()}", datetime_lt: "${q.until.toISOString()}", ` +
         `clientRequestHTTPHost: "${q.host}", clientRequestPath_like: "${q.prefix}%"`;
-      const fields = "count dimensions { clientIP clientAsn clientCountryName edgeResponseStatus clientRequestPath";
-      let groups: Array<Record<string, unknown>>;
-      try {
-        groups = await graphql(q.zoneId, `limit: 10000, filter: {${filter}}, orderBy: [count_DESC]`, `${fields} clientASNDescription }`);
-      } catch (err) {
-        // Not every plan or schema version offers the AS description: ask again without it, same rights needed.
-        if (!(err instanceof CloudflareError) || err.status === 401 || err.status === 403) throw err;
-        groups = await graphql(q.zoneId, `limit: 10000, filter: {${filter}}, orderBy: [count_DESC]`, `${fields} }`);
-      }
-      return groups.flatMap((g) => {
+      const { groups, unavailable } = await dimensions(q.zoneId, `limit: 10000, filter: {${filter}}, orderBy: [count_DESC]`);
+      const rows = groups.flatMap((g) => {
         const d = (g.dimensions ?? {}) as Record<string, unknown>;
         if (typeof d.clientIP !== "string") return [];
         const asn = d.clientAsn === undefined || d.clientAsn === null ? null : Number(d.clientAsn);
@@ -307,6 +342,7 @@ export function createCloudflareApi(
           },
         ];
       });
+      return { rows, unavailable };
     },
     async listZones() {
       const zones: CfZone[] = [];

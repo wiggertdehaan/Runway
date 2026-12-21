@@ -21,6 +21,8 @@ export class FakeCloudflare implements CloudflareApi {
   analytics: CfTokenStatus = { ok: true, message: "Zone Analytics can be read." };
   trafficFn: (q: CfTrafficQuery) => CfTrafficRow[] = () => [];
   trafficFail: string | null = null;
+  /** Dimensions the fake "plan" does not give (reported with every pathTraffic answer). */
+  unavailable: string[] = [];
   private seq = 0;
 
   async checkAnalytics(zoneId: string) {
@@ -30,7 +32,7 @@ export class FakeCloudflare implements CloudflareApi {
   async pathTraffic(q: CfTrafficQuery) {
     this.calls.push(`pathTraffic ${q.host} ${q.prefix} ${q.since.toISOString()} ${q.until.toISOString()}`);
     if (this.trafficFail) throw new Error(this.trafficFail);
-    return this.trafficFn(q);
+    return { rows: this.trafficFn(q), unavailable: this.unavailable };
   }
 
   async verifyToken() {
