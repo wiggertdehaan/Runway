@@ -111,6 +111,10 @@ cmd_down() {
   rm -rf "$DIR"
 }
 
+make_blocked_tar() { # the sample whose base image the scan blocks
+  tar -cf "$1" -C "$HERE/sample-blocked" .
+}
+
 make_tar() { # make_tar <version> <out.tar>: the sample app with VERSION set
   local w; w="$(mktemp -d)"
   cp "$HERE"/sample-app/{Dockerfile,server.js} "$w/"
@@ -155,17 +159,49 @@ cmd_run() {
   echo "$APP_ID" >> "$DIR/app_ids"
   out="$(ajson POST /app/configure "{\"name\":\"$APP_NAME\",\"runtime\":\"node\"}")"
   expect "configure gives the app its address" "$out" "$APP_HOST"
+  expect "a new app starts with scan threshold critical-fixable (the default)" "$(echo "$out" | jq -r '.scan_threshold + " " + .effective_scan_threshold')" "critical-fixable critical-fixable"
 
   echo "== 4. Deploy v1 and open it"
   make_tar v1 "$DIR/v1.tar"
   out="$(api POST /app/deploy -H "Content-Type: application/x-tar" --data-binary "@$DIR/v1.tar" --max-time 900)"
-  expect "deploy v1 succeeds" "$(echo "$out" | jq -r '.status // .error')" "deployed"
+  expect "deploy v1 succeeds at the default threshold (the plain node base image goes live)" "$(echo "$out" | jq -r '.status // .error')" "deployed"
+  V1_CRIT="$(echo "$out" | jq -r '.scan.counts.critical // 0')"
+  if [[ "$V1_CRIT" -gt 0 ]]; then
+    # The base image has critical findings, but none with a published fix (else the default would have blocked it): the
+    # deploy is a warning, and the answer must say so in words, also for an agent that only reads the status.
+    expect "..., with critical findings that have no published fix, it says so in a notice" "$(echo "$out" | jq -r '.notice')" "no published fix yet"
+    expect "..., and lists them" "$(echo "$out" | jq -r '.unfixed_critical | length')" "$V1_CRIT"
+    expect "..., and the app page chip says it" "$(dash -b "$jar" "https://$DASH:$HTTPS_PORT/apps/$APP_ID")" "no fix yet for"
+  else
+    echo "NOTE  the sample's base image has no critical findings today: the 'no fix' notice is not exercised"
+  fi
   expect "the app answers on its own address (v1)" "$(wait_for "sample v1")" "sample v1"
   expect "the app shows in the dashboard" "$(dash -b "$jar" "https://$DASH:$HTTPS_PORT/")" "$APP_NAME"
   expect "the app page opens" "$(dash -b "$jar" -o /dev/null -w '%{http_code}' "https://$DASH:$HTTPS_PORT/apps/$APP_ID")" "200"
   expect "the security scan ran and is recorded" "$(api GET /app/scan | jq -r '.scan.status // "none"')" "warned"
   V1_TAG="$(api GET '/app/deploys?limit=5' | jq -r '.current_image_tag')"
   [[ "$V1_TAG" == runway-app-* ]] && pass "the deploy is in the history and is the current image" || fail "the deploy is in the history and is the current image" "no current image"
+
+  echo "== 4b. A blocked deploy leaves the running app alone"
+  make_blocked_tar "$DIR/blocked.tar"
+  out="$(api POST /app/deploy -H "Content-Type: application/x-tar" --data-binary "@$DIR/blocked.tar" --max-time 900)"
+  expect "a build with a critical finding that HAS a fix is blocked at the default" "$(echo "$out" | jq -r '.status')" "blocked"
+  expect "..., and says in words which finding and why" "$(echo "$out" | jq -r '.explanation.summary')" "blocks critical findings that have a published fix"
+  expect "..., that a fix exists" "$(echo "$out" | jq -r '.explanation.fix_available | tostring')" "true"
+  expect "..., what to do" "$(echo "$out" | jq -r '.hint')" "newer base image"
+  expect "..., and how to lower it on purpose, to a LOOSER value" "$(echo "$out" | jq -r '.hint')" '"threshold":"none"'
+  expect "the running app is not touched: still answers v1" "$(apphost "https://$APP_HOST:$HTTPS_PORT/")" "sample v1"
+  expect "..., its status is running (not left on scanning)" "$(api GET /app | jq -r .status)" "running"
+  expect "..., and it is still the current image" "$(api GET '/app/deploys?limit=5' | jq -r '.current_image_tag')" "$V1_TAG"
+  expect "..., and it can still be restarted (it is not 'busy')" "$(api POST /app/restart | jq -r '.status // .error')" "running"
+  if [[ "$V1_CRIT" -gt 0 ]]; then
+    expect "threshold critical can be chosen" "$(ajson PUT /app/scan-threshold '{"threshold":"critical"}' | jq -r '.scan_threshold // .error')" "critical"
+    out="$(api POST /app/deploy -H "Content-Type: application/x-tar" --data-binary "@$DIR/v1.tar" --max-time 900)"
+    expect "at critical the same base image IS blocked: a critical without a fix counts there" "$(echo "$out" | jq -r '.status')" "blocked"
+    expect "..., and the message says no fix is published and points at another base image" "$(echo "$out" | jq -r '.hint')" "different base image"
+    expect "the running app is still v1 and running" "$(wait_for "sample v1"):$(api GET /app | jq -r .status)" "running"
+    expect "threshold critical-fixable can be chosen again" "$(ajson PUT /app/scan-threshold '{"threshold":"critical-fixable"}' | jq -r '.scan_threshold // .error')" "critical-fixable"
+  fi
 
   echo "== 5. Deploy v2"
   make_tar v2 "$DIR/v2.tar"
@@ -238,6 +274,7 @@ cmd_run() {
   make_tar v1 "$DIR/a.tar"
   expect "A deploys its app with its own key" "$(curl_key "$A_KEY" POST /app/deploy -H "Content-Type: application/x-tar" --data-binary "@$DIR/a.tar" --max-time 900 | jq -r '.status // .error')" "deployed"
   expect "A's app answers" "$(for _ in $(seq 1 20); do b="$(hget "$A_HOST" "https://$A_HOST:$HTTPS_PORT/")"; [[ "$b" == *sample* ]] && break; sleep 2; done; echo "$b")" "sample v1"
+  expect "an app made in the dashboard starts at critical-fixable too (B did not touch it)" "$(curl_key "$B_KEY" GET /app | jq -r .scan_threshold)" "critical-fixable"
   expect "B sees its own app" "$(capi "$TOKEN_B" "$B_ID" GET /app | jq -r .name)" "verify-b"
 
   echo "-- B against A's app, through the dashboard"
@@ -285,7 +322,7 @@ cmd_run() {
   [[ "$b" == *secret-of-a* && "$b" != *PWNED* ]] && pass "A's environment is untouched" || fail "A's environment is untouched" "${b:0:120}"
   expect "A's app is not stopped, trashed or renamed" "$(curl_key "$A_KEY" GET /app | jq -r '.name + " " + .status')" "verify-a running"
   expect "A's description is untouched" "$(curl_key "$A_KEY" GET /app | jq -r '.description // "none"' | grep -vc owned)" "1"
-  expect "A's scan threshold, custom domain and basic auth are untouched" "$(curl_key "$A_KEY" GET /app | jq -r '[.scan_threshold, (.custom_domain // "none")] | join(" ")')" "none"
+  expect "A's scan threshold, custom domain and basic auth are untouched" "$(curl_key "$A_KEY" GET /app | jq -r '[.scan_threshold, (.custom_domain // "none")] | join(" ")')" "critical-fixable none"
   expect "..., custom domain still empty" "$(curl_key "$A_KEY" GET /app | jq -r '.custom_domain // "none"')" "none"
   expect "..., and still no basic auth in front of A's app" "$(hget "$A_HOST" -o /dev/null -w '%{http_code}' "https://$A_HOST:$HTTPS_PORT/")" "200"
   expect "A's key still works (not rotated)" "$(curl_key "$A_KEY" GET /app -o /dev/null -w '%{http_code}')" "200"
@@ -307,8 +344,15 @@ cmd_run() {
     else
       local mid; mid="$(echo "$mcp" | jq -r '.app_id')"
       [[ -n "$mid" && "$mid" != null ]] && echo "$mid" >> "$DIR/app_ids"
+      expect "RUNWAY_URL + RUNWAY_TOKEN beat a ~/.runway/config.json that points elsewhere (the walk works)" "$(echo "$mcp" | jq -r '.runways.config_source.kind')" "environment"
+      expect "..., and list_runways says the file exists but is not used" "$(echo "$mcp" | jq -r '.runways.config_source.not_used')" "not used"
+      expect "..., and only the one Runway from the environment is offered" "$(echo "$mcp" | jq -r '[.runways.runways[].name] | join(",")')" "default"
+      expect "RUNWAY_URL without RUNWAY_TOKEN next to a config file is refused" "$(echo "$mcp" | jq -r '.half_pair_refused | tostring')" "true"
+      expect "..., with a message that says what to set" "$(echo "$mcp" | jq -r '.half_pair_error')" "RUNWAY_TOKEN is not"
       expect "the MCP server lists the deploy tools" "$(echo "$mcp" | jq -r '.tools | join(" ")')" "runway_deploy"
       [[ -n "$mid" && "$mid" != null ]] && pass "runway_create_app returned an app id" || fail "runway_create_app returned an app id" "$(echo "$mcp" | jq -c .create)"
+      expect "a new app made over MCP starts at critical-fixable" "$(echo "$mcp" | jq -r '.config.text')" "critical-fixable"
+      expect "runway_set_scan_threshold accepts critical-fixable and explains it" "$(echo "$mcp" | jq -r '.threshold.text')" "published fix"
       expect "runway_configure names it" "$(echo "$mcp" | jq -r '.configure.text')" "verify-mcp.$BASE"
       expect "runway_deploy deploys the sample project" "$(echo "$mcp" | jq -r '.deploy.text')" "deployed"
       expect "the deployed app answers over its address" "$(for _ in $(seq 1 20); do b="$(hget "verify-mcp.$BASE" "https://verify-mcp.$BASE:$HTTPS_PORT/")"; [[ "$b" == *sample* ]] && break; sleep 2; done; echo "$b")" "sample v1"
