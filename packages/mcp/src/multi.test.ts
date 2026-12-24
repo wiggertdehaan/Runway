@@ -97,6 +97,15 @@ describe("list_runways", () => {
     expect(JSON.stringify(out)).not.toContain("ignore previous");
   });
 
+  it("says where the servers came from, and what exists but was not used", async () => {
+    stubServers({ "alpha.example.com": () => json(me("read", "2027-01-01T00:00:00Z")) });
+    const registry = registryOf(SERVER_A);
+    (registry as unknown as { via: unknown }).via = { kind: "environment", detail: "RUNWAY_URL + RUNWAY_TOKEN", not_used: "the config file ~/.runway/config.json exists but is not used while RUNWAY_URL and RUNWAY_TOKEN are set" };
+    const out = await listRunways(registry, NOW);
+    expect(out.config_source).toEqual({ kind: "environment", detail: "RUNWAY_URL + RUNWAY_TOKEN", not_used: expect.stringContaining("not used") });
+    expect(JSON.stringify(out)).not.toMatch(/rw[uy]_/);
+  });
+
   it("carries the startup warnings and never a credential", async () => {
     stubServers({ "alpha.example.com": () => json(me("read", "2027-01-01T00:00:00Z")) });
     const registry = registryOf(SERVER_A);
