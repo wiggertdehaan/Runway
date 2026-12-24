@@ -177,7 +177,10 @@ without knowing why.
   `trivy image --scanners vuln` on the built image after
   `loadImage()`.
 - Findings are evaluated against the per-app `scan_threshold`
-  (`none` / `low` / `medium` / `high` / `critical`, default `none`).
+  (`none` / `low` / `medium` / `high` / `critical` / `critical-fixable`). A NEW app starts at `critical-fixable` (`createApp`
+  inserts it explicitly; it blocks critical findings that have a published fix, a critical CVE with no
+  fixed version only warns; the other values keep their meaning); the column default stays `none`, so existing rows keep what they had.
+  `deploy/block-explain.ts` turns a block into plain words (finding, fix or no fix, what to do).
   On block, the new container is **not** started — the previously
   running container keeps serving. The `deploys` row is recorded
   with `status="blocked"` so the report stays inspectable.
@@ -295,9 +298,9 @@ without knowing why.
 - The admin JSON API is under `/admin/api/*` (session + admin +
   `X-Requested-With: runway`), deliberately NOT under `/api/` (which
   skips CSRF and uses per-app Bearer keys).
-- Pre-existing quirk: on a scan-blocked deploy `deployApp` leaves
-  `apps.status` at "scanning". Rebuild restores it; plain deploys
-  still don't.
+- A scan-blocked deploy puts `apps.status` back to what it was
+  (`deployApp` no longer leaves it on "scanning", which made a running app
+  "busy" for stop, restart, delete and rebuild).
 
 ### SSO (Google + Microsoft OAuth2)
 - `packages/control/src/auth/oauth.ts` — provider configs, URL

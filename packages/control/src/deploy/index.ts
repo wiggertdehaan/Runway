@@ -2,6 +2,7 @@ import type { Readable } from "node:stream";
 import { appDeployLocks, deploySlots, maxQueuedDeploys } from "./slots.js";
 import { getApp, setDescriptionIfEmpty, updateApp, type App } from "../db/apps.js";
 import { readmeDescription } from "./readme.js";
+import { unfixedNotice } from "./block-explain.js";
 import {
   recordDeploy,
   getPreviousSuccessfulDeploy,
@@ -251,7 +252,7 @@ async function pruneOldImages(appId: string): Promise<void> {
   }
 }
 
-function resolveThreshold(app: App): Threshold {
+export function resolveThreshold(app: App): Threshold {
   const appThreshold: Threshold = isValidThreshold(app.scan_threshold)
     ? app.scan_threshold
     : "none";
@@ -277,7 +278,8 @@ async function runDeploy(input: DeployInput): Promise<DeployResult> {
   const containerName = appContainerName(app.id);
   const threshold = resolveThreshold(app);
   // Read before the status flips to "building" below.
-  const wasStopped = getApp(app.id)?.status === "stopped";
+  const priorStatus = getApp(app.id)?.status ?? app.status;
+  const wasStopped = priorStatus === "stopped";
 
   const tarBuffer = Buffer.isBuffer(tar) ? tar : null;
 
@@ -312,7 +314,8 @@ async function runDeploy(input: DeployInput): Promise<DeployResult> {
     blockReason = verdict.reason;
     if (!blocked && scan.status === "blocked") scan.status = "warned";
   }
-  const scanSummary = { status: scan.status, counts: scan.counts };
+  const unfixed = unfixedNotice(scan.findings, threshold);
+  const scanSummary = { status: scan.status, counts: scan.counts, ...(unfixed ? { unfixed_critical: unfixed.count } : {}) };
 
   if (input.dryRun) {
     await removeImageByTag(imageTag).catch(() => {});
@@ -337,6 +340,9 @@ async function runDeploy(input: DeployInput): Promise<DeployResult> {
       scanReport: { ...scan, status: "blocked" },
       baseImages,
     });
+    // Nothing was started and the running container (if any) never stopped: the app is what it was before. Leaving it
+    // on "scanning" would show a running app as busy and make stop, restart, delete and rebuild answer "busy".
+    updateApp(app.id, { status: priorStatus });
     const err = new ScanBlockedError(scan, imageTag, deploy.id, blockReason);
     err.baseImages = baseImages;
     throw err;

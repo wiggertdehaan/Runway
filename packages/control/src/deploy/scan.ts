@@ -9,7 +9,12 @@ import { execFileSync } from "node:child_process";
 const execFileAsync = promisify(execFile);
 
 export type Severity = "UNKNOWN" | "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
-export type Threshold = "none" | "low" | "medium" | "high" | "critical";
+/**
+ * `critical-fixable` blocks only critical findings that can be fixed: an unfixed CVE (Trivy reports no fixed version, a
+ * Debian "won't fix" for instance) does not block it. A secret or a Dockerfile problem is always fixable. The other values
+ * keep their meaning exactly.
+ */
+export type Threshold = "none" | "low" | "medium" | "high" | "critical" | "critical-fixable";
 export type ScanStatus = "passed" | "warned" | "blocked" | "skipped";
 export type FindingSource = "image" | "secret" | "misconfig";
 
@@ -49,7 +54,21 @@ export const THRESHOLDS: Threshold[] = [
   "medium",
   "high",
   "critical",
+  "critical-fixable",
 ];
+
+/** What a NEW app starts with (see createApp). Existing apps keep their own value. */
+export const NEW_APP_SCAN_THRESHOLD: Threshold = "critical-fixable";
+
+/** Words for pickers and messages, one place so the dashboard and the API say the same. */
+export const THRESHOLD_LABELS: Record<Threshold, string> = {
+  none: "None: never block (warn only)",
+  low: "Low: block on any finding",
+  medium: "Medium: block on medium or worse",
+  high: "High: block on high or critical",
+  critical: "Critical: block on any critical finding, even one with no fix yet",
+  "critical-fixable": "Critical with a fix: block only critical findings that have a published fix (default for new apps)",
+};
 
 const SEVERITY_ORDER: Record<Severity, number> = {
   UNKNOWN: 0,
@@ -59,13 +78,33 @@ const SEVERITY_ORDER: Record<Severity, number> = {
   CRITICAL: 4,
 };
 
+/** The lowest severity that can block. For ranking two thresholds by how strict they are use `strictness`. */
 const THRESHOLD_ORDER: Record<Threshold, number> = {
   none: Number.POSITIVE_INFINITY,
   low: 1,
   medium: 2,
   high: 3,
   critical: 4,
+  "critical-fixable": 4,
 };
+
+/** Lower is stricter. critical-fixable blocks a part of what critical blocks, so it sits just after it. */
+function strictness(t: Threshold): number {
+  return THRESHOLD_ORDER[t] + (t === "critical-fixable" ? 0.5 : 0);
+}
+
+/**
+ * Can this finding be fixed? A vulnerability in an installed package can when a fixed version is published; a secret
+ * in the source or a Dockerfile problem always can (remove it, change it).
+ */
+export function isFixable(f: Finding): boolean {
+  return f.source !== "image" || !!f.fixedVersion;
+}
+
+/** Critical vulnerabilities nobody has published a fix for: they warn, they do not block `critical-fixable`. */
+export function unfixedCritical(findings: Finding[]): Finding[] {
+  return findings.filter((f) => f.severity === "CRITICAL" && !isFixable(f));
+}
 
 const TRIVY_BIN = process.env.TRIVY_BIN || "trivy";
 // BuildKit limits individual RUN logs; also keep scan run-time bounded.
@@ -251,7 +290,7 @@ export function meetsThreshold(
 ): boolean {
   const min = THRESHOLD_ORDER[threshold];
   if (!Number.isFinite(min)) return false;
-  return findings.some((f) => SEVERITY_ORDER[f.severity] >= min);
+  return findings.some((f) => SEVERITY_ORDER[f.severity] >= min && (threshold !== "critical-fixable" || isFixable(f)));
 }
 
 /**
@@ -287,8 +326,8 @@ export function effectiveThreshold(
   exempt: boolean
 ): Threshold {
   if (exempt || serverFloor === "none") return appThreshold;
-  const appOrder = THRESHOLD_ORDER[appThreshold];
-  const floorOrder = THRESHOLD_ORDER[serverFloor];
+  const appOrder = strictness(appThreshold);
+  const floorOrder = strictness(serverFloor);
   return appOrder <= floorOrder ? appThreshold : serverFloor;
 }
 

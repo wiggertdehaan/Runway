@@ -42,6 +42,7 @@ import { PUBLIC_PATHS_MESSAGES, checkIpRanges, checkPublicPaths, parseStoredList
 import { routesChanged } from "../cloudflare/trigger.js";
 import { LEARN_MESSAGES, checkLearnHours, checkMinRequests, checkMode } from "../cloudflare/public-learn.js";
 import { addRefusedAddress, dismissProposal, learningView, lockProposal, startLearning, stopLearning } from "../cloudflare/public-learn-run.js";
+import { explainBlock, unfixedNotice } from "../deploy/block-explain.js";
 import { cleanDescription } from "../util/description.js";
 import { checkBasicAuthPassword, generatePassword } from "../util/basic-auth.js";
 import { failureStatus, restartApp, startApp, stopApp, trashApp, type LifecycleResult } from "../deploy/lifecycle.js";
@@ -55,6 +56,7 @@ import {
   deployApp,
   getAppLogs,
   getAppStatus,
+  resolveThreshold,
   rollbackApp,
   ScanBlockedError,
   UnhealthyDeployError,
@@ -423,6 +425,11 @@ apiRoutes.post("/app/deploy", async (c) => {
         : {}),
       ...result,
       scan: summarizeScanForResponse(result.scan),
+      // Critical vulnerabilities with no published fix went live under critical-fixable: say so, do not let "deployed" read as clean.
+      ...(() => {
+        const n = unfixedNotice(result.scan.findings, resolveThreshold(app));
+        return n ? { notice: n.text, unfixed_critical: n.ids } : {};
+      })(),
       note: result.domain
         ? `TLS certificate is issued on first request and may take 5-15 seconds. Use /app/status to verify without TLS.`
         : undefined,
@@ -442,9 +449,11 @@ apiRoutes.post("/app/deploy", async (c) => {
         !!app.scan_floor_exempt,
       );
       const floorActive = effective !== appThreshold && floor !== "none";
+      const explanation = explainBlock(err.scan, effective);
+      const report = `Full report: GET /api/v1/app/deploys/${err.deployId}/scan`;
       const hint = floorActive
-        ? `Server-wide scan floor (${floor}) raised this app's effective threshold above scan_threshold=${appThreshold}. Either fix the findings, ask the admin to grant scan_floor_exempt, or relax min_scan_threshold. Full report: GET /api/v1/app/deploys/${err.deployId}/scan`
-        : `Fix the findings, lower scan_threshold, or deploy again. Full report: GET /api/v1/app/deploys/${err.deployId}/scan`;
+        ? `Server-wide scan floor (${floor}) raised this app's effective threshold above scan_threshold=${appThreshold}. Either fix the findings, ask the admin to grant scan_floor_exempt, or relax min_scan_threshold. ${report}`
+        : `${explanation.advice.join(" ")} ${report}`;
       return c.json(
         {
           status: "blocked",
@@ -454,6 +463,7 @@ apiRoutes.post("/app/deploy", async (c) => {
           scan_threshold: appThreshold,
           effective_scan_threshold: effective,
           scan: summarizeScanForResponse(err.scan),
+          explanation,
           hint,
         },
         409

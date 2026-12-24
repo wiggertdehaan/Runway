@@ -7,7 +7,7 @@ import { PullTooLargeError, maxPullBytes } from "./pull.js";
 import { cleanEventDetail, cleanEventsPage, type EventDetailOut, type EventsPage } from "./events.js";
 
 export type Runtime = "node" | "python" | "go" | "static";
-export type ScanThreshold = "none" | "low" | "medium" | "high" | "critical";
+export type ScanThreshold = "none" | "low" | "medium" | "high" | "critical" | "critical-fixable";
 
 export const SCAN_THRESHOLDS: ScanThreshold[] = [
   "none",
@@ -15,6 +15,7 @@ export const SCAN_THRESHOLDS: ScanThreshold[] = [
   "medium",
   "high",
   "critical",
+  "critical-fixable",
 ];
 
 export interface AppConfig {

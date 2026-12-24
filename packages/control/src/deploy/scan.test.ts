@@ -1,9 +1,16 @@
 import { describe, it, expect } from "vitest";
 import {
+  NEW_APP_SCAN_THRESHOLD,
+  THRESHOLD_LABELS,
+  buildScanResult,
   effectiveThreshold,
+  isFixable,
   isValidThreshold,
+  meetsThreshold,
   parseTrivyOutput,
   THRESHOLDS,
+  unfixedCritical,
+  type Finding,
   type Threshold,
 } from "./scan.js";
 
@@ -69,5 +76,47 @@ describe("parseTrivyOutput", () => {
   it("returns nothing for empty or broken output", () => {
     expect(parseTrivyOutput("")).toEqual([]);
     expect(parseTrivyOutput("not json")).toEqual([]);
+  });
+});
+
+describe("critical-fixable", () => {
+  const vuln = (over: Partial<Finding>): Finding => ({ id: "CVE-2026-1", severity: "CRITICAL", source: "image", pkg: "p", version: "1", ...over });
+
+  it("blocks a critical vulnerability that has a published fix, not one that has none", () => {
+    expect(meetsThreshold([vuln({ fixedVersion: "2" })], "critical-fixable")).toBe(true);
+    expect(meetsThreshold([vuln({})], "critical-fixable")).toBe(false);
+    expect(buildScanResult([vuln({})], "critical-fixable").status).toBe("warned");
+    expect(buildScanResult([vuln({ fixedVersion: "2" })], "critical-fixable").status).toBe("blocked");
+  });
+  it("a secret or a Dockerfile problem is always fixable, and lower severities never block it", () => {
+    expect(meetsThreshold([vuln({ source: "secret" })], "critical-fixable")).toBe(true);
+    expect(meetsThreshold([vuln({ source: "misconfig" })], "critical-fixable")).toBe(true);
+    expect(meetsThreshold([vuln({ severity: "HIGH", fixedVersion: "2" })], "critical-fixable")).toBe(false);
+  });
+  it("the existing values mean exactly what they meant: critical still blocks without a fix", () => {
+    expect(meetsThreshold([vuln({})], "critical")).toBe(true);
+    expect(meetsThreshold([vuln({ severity: "HIGH" })], "critical")).toBe(false);
+    expect(meetsThreshold([vuln({ severity: "HIGH" })], "high")).toBe(true);
+    expect(meetsThreshold([vuln({})], "none")).toBe(false);
+    expect(meetsThreshold([vuln({ severity: "LOW" })], "low")).toBe(true);
+  });
+  it("as a server floor it sits between critical and none: stricter than none, looser than critical", () => {
+    expect(effectiveThreshold("none", "critical-fixable", false)).toBe("critical-fixable");
+    expect(effectiveThreshold("critical", "critical-fixable", false)).toBe("critical");
+    expect(effectiveThreshold("critical-fixable", "critical", false)).toBe("critical");
+    expect(effectiveThreshold("high", "critical-fixable", false)).toBe("high");
+    expect(effectiveThreshold("critical-fixable", "high", false)).toBe("high");
+    expect(effectiveThreshold("none", "critical-fixable", true)).toBe("none");
+  });
+  it("is a valid value, last among the severities, with a label for every value", () => {
+    expect(isValidThreshold("critical-fixable")).toBe(true);
+    expect(THRESHOLDS).toEqual(["none", "low", "medium", "high", "critical", "critical-fixable"]);
+    for (const t of THRESHOLDS) expect(THRESHOLD_LABELS[t], t).toBeTruthy();
+    expect(NEW_APP_SCAN_THRESHOLD).toBe("critical-fixable");
+  });
+  it("isFixable and unfixedCritical", () => {
+    expect(isFixable(vuln({}))).toBe(false);
+    expect(isFixable(vuln({ fixedVersion: "2" }))).toBe(true);
+    expect(unfixedCritical([vuln({}), vuln({ id: "CVE-2", fixedVersion: "2" }), vuln({ id: "CVE-3", severity: "HIGH" })]).map((f) => f.id)).toEqual(["CVE-2026-1"]);
   });
 });

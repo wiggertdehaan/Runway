@@ -14,10 +14,13 @@ import { readdir } from "node:fs/promises";
 import * as tar from "tar";
 
 const RUNTIMES = ["node", "python", "go", "static"] as const;
-const SCAN_THRESHOLDS = ["none", "low", "medium", "high", "critical"] as const;
+const SCAN_THRESHOLDS = ["none", "low", "medium", "high", "critical", "critical-fixable"] as const;
 
 interface DeployResponse {
   status?: string;
+  explanation?: { summary?: string };
+  /** A deploy that went live with critical vulnerabilities nobody has fixed yet. */
+  notice?: string;
   error?: string;
   image_tag?: string;
   deploy_id?: number;
@@ -280,7 +283,9 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
         "",
         scanText,
         "",
-        result.hint ? `Hint: ${cleanInline(result.hint, 400)}` : "",
+        !blocked && result.notice ? `Notice: ${cleanInline(result.notice, 700)}` : "",
+        blocked && result.explanation?.summary ? `Why: ${cleanInline(result.explanation.summary, 900)}` : "",
+        result.hint ? `What to do: ${cleanInline(result.hint, 1400)}` : "",
         "",
         "Full response:",
         JSON.stringify(cleanDeep(rest, 400), null, 2),
@@ -439,12 +444,12 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
 
   tool(
     "runway_set_scan_threshold",
-    "Configure the minimum severity at which deploys are blocked by the security scan. 'none' never blocks (warn-only); 'low' / 'medium' / 'high' / 'critical' block if any finding meets or exceeds that severity. Scans always run; only the blocking behavior changes.",
+    "Configure the minimum severity at which deploys are blocked by the security scan. New apps start at 'critical-fixable': only a critical finding that has a published fix blocks (a critical vulnerability nobody has fixed yet lets the deploy go live with a warning). Apps created before that keep their own setting. Lowering it is the owner's decision: ask before you do it just to get a deploy through. 'none' never blocks (warn-only); 'low' / 'medium' / 'high' / 'critical' block if any finding meets or exceeds that severity ('critical' also when there is no fix yet); 'critical-fixable' is the part of 'critical' that can be fixed. Scans always run; only the blocking behavior changes.",
     {
       threshold: z
         .enum(SCAN_THRESHOLDS)
         .describe(
-          "One of: none (warn-only), low, medium, high, critical"
+          "One of: none (warn-only), low, medium, high, critical, critical-fixable (critical findings that have a fix)"
         ),
     },
     async (client, { threshold }) => {
@@ -453,11 +458,13 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
         content: [
           {
             type: "text",
-            text: `Scan threshold set to '${config.scan_threshold}'. Deploys will ${
+            text: `Scan threshold set to '${config.scan_threshold}'. ${
               config.scan_threshold === "none"
-                ? "never"
-                : `be blocked when any finding is ${config.scan_threshold} or higher`
-            }.`,
+                ? "Deploys will never be blocked."
+                : config.scan_threshold === "critical-fixable"
+                  ? "Deploys will be blocked by a critical finding that has a published fix; one without a fix lets the deploy go live with a warning."
+                  : `Deploys will be blocked when any finding is ${config.scan_threshold} or higher.`
+            }`,
           },
         ],
       };

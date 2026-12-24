@@ -57,13 +57,22 @@ describe("agentPrompt", () => {
   });
 });
 
+describe("deployReason: critical with no fix", () => {
+  it("says a warned deploy went live with criticals that have no published fix", () => {
+    const r = deployReason({ status: "warned", scan_summary: JSON.stringify({ counts: { critical: 1, high: 3 }, unfixed_critical: 1 }), log: null });
+    expect(r).toBe("Went live with 1 critical, 3 high; 1 critical has no published fix yet");
+    expect(deployReason({ status: "warned", scan_summary: JSON.stringify({ counts: { critical: 2, high: 0 }, unfixed_critical: 2 }), log: null })).toContain("2 critical have no published fix yet");
+    expect(deployReason({ status: "warned", scan_summary: JSON.stringify({ counts: { critical: 0, high: 2 } }), log: null })).toBe("Went live with 0 critical, 2 high");
+  });
+});
+
 describe("deployReason", () => {
   it("says nothing for a success", () => {
     expect(deployReason({ status: "success", scan_summary: null, log: null })).toBeNull();
   });
   it("reads the counts for a blocked deploy", () => {
     const r = deployReason({ status: "blocked", scan_summary: JSON.stringify({ counts: { critical: 2, high: 5 } }), log: null });
-    expect(r).toBe("Blocked by the scan: 2 critical, 5 high");
+    expect(r).toBe("Blocked by the scan: 2 critical, 5 high. Use a newer base image, or lower the threshold on purpose");
   });
   it("survives an unreadable summary", () => {
     expect(deployReason({ status: "blocked", scan_summary: "{oops", log: null })).toBe("Blocked by the scan");

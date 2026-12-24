@@ -139,6 +139,12 @@ describe("security chip", () => {
       detail: "+2 other",
     });
     expect(securityChip({ scanSummary: scan("warned", { critical: 1, high: 2 }), now: NOW })?.label).toBe("3 issues");
+    // a critical that went live because no fix is published is said so on the chip, not hidden in the count
+    expect(securityChip({ scanSummary: JSON.stringify({ status: "warned", counts: { critical: 1, medium: 4 }, unfixed_critical: 1 }), now: NOW })).toMatchObject({
+      tone: "warn",
+      label: "1 issue",
+      detail: "no fix yet for 1 critical, +4 other",
+    });
     expect(securityChip({ scanSummary: scan("warned", { low: 2, unknown: 1 }), now: NOW })).toMatchObject({
       tone: "neutral",
       label: "3 low",
