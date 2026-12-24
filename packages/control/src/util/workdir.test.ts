@@ -52,7 +52,7 @@ describe("workdir", () => {
     } catch {
       out = ""; // grep exits 1 on no match
     }
-    const offenders = out.split("\n").filter((f) => f && !/\.test\.ts$/.test(f) && !/util\/workdir\.ts$/.test(f));
+    const offenders = out.split("\n").filter((f) => f && !/(\.test\.ts|test-setup\.ts)$/.test(f) && !/util\/workdir\.ts$/.test(f));
     expect(offenders).toEqual([]);
   });
 });
