@@ -2,7 +2,7 @@
  * Step 14: which servers the client talks to. The config is checked hard (a
  * typo must not silently become "no token") and says nothing of any value.
  */
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -185,12 +185,67 @@ describe("loadRunwayConfig", () => {
     expect(permissionWarning("/x", 0o100604)).toMatch(/mode 604/);
   });
 
-  it("a file wins over RUNWAY_URL and says so", () => {
+  it("a file wins over RUNWAY_URL + RUNWAY_APP_KEY (the old pair) and says so", () => {
     const p = write(JSON.stringify({ runways: [server()] }));
     const c = loadRunwayConfig({ RUNWAY_CONFIG: p, RUNWAY_URL: "https://other.example.com", RUNWAY_APP_KEY: APP_KEY });
     expect(c.mode).toBe("config");
     expect(c.warnings.join("\n")).toMatch(/ignored because the config file/);
     expect(c.warnings.join("\n")).not.toContain(APP_KEY);
+    expect(c.via).toMatchObject({ kind: "config_file", not_used: expect.stringMatching(/ignored/) });
+  });
+
+  it("RUNWAY_URL + RUNWAY_TOKEN go before a config file, and say what was not used", () => {
+    const home = { HOME: dir, USERPROFILE: dir };
+    mkdirSync(join(dir, ".runway"));
+    writeFileSync(join(dir, ".runway", "config.json"), JSON.stringify({ runways: [server(), { name: "work", url: "https://w.example.org", token: TOKEN_B }] }), { mode: 0o600 });
+    const c = loadRunwayConfig({ ...home, RUNWAY_URL: "https://test.example.com", RUNWAY_TOKEN: TOKEN_A });
+    expect(c.mode).toBe("config");
+    expect(c.servers.map((s) => [s.name, s.url])).toEqual([["default", "https://test.example.com"]]);
+    expect(c.source).toBe("environment");
+    expect(c.via.kind).toBe("environment");
+    expect(c.via.detail).toBe("RUNWAY_URL + RUNWAY_TOKEN");
+    expect(c.via.not_used).toMatch(/config file ~\/\.runway\/config\.json exists but is not used/);
+    expect(c.warnings.join("\n")).toMatch(/is NOT used: only the one Runway from the environment is available/);
+    // the file's tokens are never read into the answer, nor is the environment's token shown
+    expect(JSON.stringify(c.via) + c.warnings.join("")).not.toMatch(/rw[uy]_/);
+  });
+
+  it("only one of RUNWAY_URL and RUNWAY_TOKEN is a clear error, with or without a file, never a silent fall back", () => {
+    const home = { HOME: dir, USERPROFILE: dir };
+    mkdirSync(join(dir, ".runway"));
+    writeFileSync(join(dir, ".runway", "config.json"), JSON.stringify({ runways: [server()] }), { mode: 0o600 });
+    expect(() => loadRunwayConfig({ ...home, RUNWAY_TOKEN: TOKEN_A })).toThrow(/RUNWAY_TOKEN is set but RUNWAY_URL is not/);
+    expect(() => loadRunwayConfig({ ...home, RUNWAY_URL: "https://test.example.com" })).toThrow(/RUNWAY_URL is set but RUNWAY_TOKEN is not.*unset RUNWAY_URL to use the config file ~\/\.runway\/config\.json/);
+    // without a file the same two mistakes were already errors
+    rmSync(join(dir, ".runway"), { recursive: true });
+    expect(() => loadRunwayConfig({ ...home, RUNWAY_TOKEN: TOKEN_A })).toThrow(/RUNWAY_URL/);
+    expect(() => loadRunwayConfig({ ...home, RUNWAY_URL: "https://test.example.com" })).toThrow(LEGACY_MISSING_MESSAGE);
+    // the messages never contain a credential
+    try {
+      loadRunwayConfig({ ...home, RUNWAY_TOKEN: TOKEN_A });
+    } catch (e) {
+      expect(String((e as Error).message)).not.toContain(TOKEN_A);
+    }
+  });
+
+  it("an explicit RUNWAY_CONFIG together with the pair is ambiguous: an error naming both", () => {
+    const p = write(JSON.stringify({ runways: [server()] }));
+    expect(() => loadRunwayConfig({ RUNWAY_CONFIG: p, RUNWAY_URL: "https://test.example.com", RUNWAY_TOKEN: TOKEN_A })).toThrow(/RUNWAY_CONFIG.*and RUNWAY_URL \+ RUNWAY_TOKEN are both set/);
+  });
+
+  it("the pair plus an app key is still refused, file or no file", () => {
+    const home = { HOME: dir, USERPROFILE: dir };
+    expect(() => loadRunwayConfig({ ...home, RUNWAY_URL: "https://test.example.com", RUNWAY_TOKEN: TOKEN_A, RUNWAY_APP_KEY: APP_KEY })).toThrow(/Use one/);
+  });
+
+  it("a file alone says where it came from (home shortened), the old way says so too", () => {
+    const home = { HOME: dir, USERPROFILE: dir };
+    mkdirSync(join(dir, ".runway"));
+    writeFileSync(join(dir, ".runway", "config.json"), JSON.stringify({ runways: [server()] }), { mode: 0o600 });
+    expect(loadRunwayConfig(home).via).toEqual({ kind: "config_file", detail: "~/.runway/config.json" });
+    expect(loadRunwayConfig({ ...home, RUNWAY_CONFIG: join(dir, ".runway", "config.json") }).via.kind).toBe("config_file");
+    rmSync(join(dir, ".runway"), { recursive: true });
+    expect(loadRunwayConfig({ ...home, RUNWAY_URL: "https://x.example.com", RUNWAY_APP_KEY: APP_KEY }).via).toEqual({ kind: "legacy_environment", detail: "RUNWAY_URL + RUNWAY_APP_KEY" });
   });
 
   it("one server by environment alone: RUNWAY_URL + RUNWAY_TOKEN", () => {

@@ -229,7 +229,7 @@ async function publicInstance(server: ServerConfig): Promise<InstanceOut | null>
   }
 }
 
-export async function listRunways(registry: RunwayRegistry, now = Date.now()): Promise<{ runways: RunwayStatus[]; warnings: string[] }> {
+export async function listRunways(registry: RunwayRegistry, now = Date.now()): Promise<{ config_source: RunwayRegistry["via"]; runways: RunwayStatus[]; warnings: string[] }> {
   const runways = await mapLimit(registry.servers, SERVER_CONCURRENCY, async (s) => {
     const status = await probe(registry, s, now);
     // A user token already told us (in /me). Otherwise ask the public endpoint, unless the server did not answer at all.
@@ -239,7 +239,7 @@ export async function listRunways(registry: RunwayRegistry, now = Date.now()): P
     }
     return status;
   });
-  return { runways, warnings: [...registry.warnings] };
+  return { config_source: registry.via, runways, warnings: [...registry.warnings] };
 }
 
 // ── list_apps ──────────────────────────────────────────────────────────────

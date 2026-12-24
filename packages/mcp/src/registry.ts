@@ -34,8 +34,11 @@ export class RunwayRegistry {
   readonly mode: LoadedConfig["mode"];
   readonly servers: readonly ServerConfig[];
   readonly warnings: readonly string[];
+  /** Where the servers came from (never a credential). */
+  readonly via: LoadedConfig["via"];
 
   constructor(config: LoadedConfig) {
+    this.via = config.via;
     this.mode = config.mode;
     this.servers = config.servers;
     this.warnings = config.warnings;

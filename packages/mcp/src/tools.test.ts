@@ -161,6 +161,20 @@ describe("several Runways", () => {
     expect(calls[0]!.headers["X-Runway-App"]).toBe("bapp");
   });
 
+  it("runway_status says which configuration is in use (config mode only), without a credential", async () => {
+    stubServers({ "alpha.example.com": () => json({ status: "running" }) });
+    const registry = registryOf(SERVER_A);
+    (registry as unknown as { via: unknown }).via = { kind: "environment", detail: "RUNWAY_URL + RUNWAY_TOKEN" };
+    const { call, text } = await connect(registry);
+    const answer = JSON.parse(text(await call("runway_status", { app: "a1" })));
+    expect(answer.config_source).toEqual({ kind: "environment", detail: "RUNWAY_URL + RUNWAY_TOKEN" });
+    expect(text(await call("runway_status", { app: "a1" }))).not.toContain(TOKEN_A);
+    // the old way's answer is exactly what the server said
+    stubServers({ "legacy.example.com": () => json({ status: "running" }) });
+    const old = await connect(legacyRegistry());
+    expect(JSON.parse(old.text(await old.call("runway_status")))).not.toHaveProperty("config_source");
+  });
+
   it("with several servers a missing `runway` is a question with the names, and nothing is sent", async () => {
     const calls = stubServers({ "alpha.example.com": () => json({}) });
     const { call, text } = await connect(two());

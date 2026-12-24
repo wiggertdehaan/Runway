@@ -596,8 +596,10 @@ export function registerTools(server: McpServer, registry: RunwayRegistry) {
     {},
     async (client) => {
       const status = fenceLeaves(await client.getStatus());
+      // With several ways to configure this client, say which one is in use (never a credential).
+      const shown = registry.mode === "config" ? { ...(status as Record<string, unknown>), config_source: registry.via } : status;
       return {
-        content: [{ type: "text", text: JSON.stringify(status, null, 2) }],
+        content: [{ type: "text", text: JSON.stringify(shown, null, 2) }],
       };
     }
   );
