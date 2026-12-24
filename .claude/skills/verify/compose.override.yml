@@ -1,0 +1,5 @@
+# Local verification only. Some local Docker kernels (OrbStack, Docker Desktop) have no net.mptcp sysctl and
+# the gateway then refuses to start. The production compose file keeps the sysctl; this only drops it here.
+services:
+  gateway:
+    sysctls: !reset []

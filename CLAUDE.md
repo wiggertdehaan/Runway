@@ -5,6 +5,15 @@ Runway platform itself, not an app being deployed with Runway). Read
 the README for a user-facing tour; this file is for the non-obvious
 things that would waste time to re-derive.
 
+## Start here
+
+- [`docs/PRODUCT.md`](docs/PRODUCT.md): who Runway is for, what it is not, the principles.
+- [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md): what is protected, trust boundaries, the measures
+  (with code pointers), what is accepted on purpose.
+- [`.claude/skills/verify/SKILL.md`](.claude/skills/verify/SKILL.md): run the real product locally
+  (`.claude/skills/verify/verify.sh all`) and prove a change works. Run it before you call a change to
+  deploy, gateway, auth, access, rollback or lifecycle code done.
+
 ## Repo layout at a glance
 
 - `packages/control/` — Hono web app + REST API + deploy pipeline.

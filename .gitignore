@@ -15,7 +15,9 @@ coverage/
 *.log
 tmp/
 sources/
-.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*/tmp/
 
 # Security audit artefacts. Pentest reports contain reproduction
 # steps for (old) vulnerabilities and are kept outside the public
