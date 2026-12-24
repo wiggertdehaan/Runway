@@ -41,6 +41,28 @@ wait_for() { # wait_for <substring> [seconds]
   echo "$body"
 }
 
+# Any app host, and calls as someone else: capi <token> <app id> METHOD PATH [curl args].
+hget() { local h="$1"; shift; curl -sk --max-time 60 --resolve "$h:$HTTPS_PORT:127.0.0.1" "$@"; }
+capi() {
+  local t="$1" a="$2" m="$3" p="$4"; shift 4
+  dash -X "$m" "https://$DASH:$HTTPS_PORT/api/v1$p" -H "Authorization: Bearer $t" -H "X-Runway-App: $a" "$@"
+}
+code_of() { "$@" -o /dev/null -w '%{http_code}'; }
+refused() { # refused "<what B must not be able to do>" <http code>: 4xx and never 2xx
+  [[ "$2" =~ ^(302|303|400|401|403|404|410)$ ]] && pass "$1" || fail "$1" "got HTTP $2"
+}
+login_jar() { # login_jar <jar> <user> <pass>
+  local c; c="$(dash -c "$1" "https://$DASH:$HTTPS_PORT/login" | csrf_of)"
+  dash -b "$1" -c "$1" -o /dev/null -d "_csrf=$c&username=$2&password=$3" "https://$DASH:$HTTPS_PORT/login"
+}
+new_member_app() { # new_member_app <jar> <name> -> prints "<app id> <app key>"
+  local c id key
+  c="$(dash -b "$1" "https://$DASH:$HTTPS_PORT/" | csrf_of)"
+  id="$(dash -b "$1" -o /dev/null -w '%{redirect_url}' -d "_csrf=$c" "https://$DASH:$HTTPS_PORT/apps" | sed 's/.*new=//')"
+  key="$(dash -b "$1" "https://$DASH:$HTTPS_PORT/?new=$id" | grep -o 'rwy_[A-Za-z0-9_-]*' | head -1)"
+  echo "$id $key"
+}
+
 # curl against the dashboard or an app host; every name resolves to this machine, TLS is the gateway's self-made certificate.
 dash() { curl -sk --max-time 60 --resolve "$DASH:$HTTPS_PORT:127.0.0.1" "$@"; }
 apphost() { curl -sk --max-time 60 --resolve "$APP_HOST:$HTTPS_PORT:127.0.0.1" "$@"; }
@@ -184,6 +206,121 @@ cmd_run() {
   expect "the app no longer answers as the app" "$(apphost "https://$APP_HOST:$HTTPS_PORT/" | grep -c 'sample v1')" "0"
   expect "the trashed app is gone for the API (404 for a user token, 410 for the app's own key)" "$(api GET /app -o /dev/null -w '%{http_code}')" "404"
   expect "the audit log shows what happened" "$(dash -b "$jar" "https://$DASH:$HTTPS_PORT/audit")" "app_created"
+
+  echo "== 9. Member against member"
+  local PA="verify-pass-a-$(date +%s)" PB="verify-pass-b-$(date +%s)" ja="$DIR/jar-a" jb="$DIR/jar-b"
+  for u in member-a member-b; do
+    csrf="$(dash -b "$jar" "https://$DASH:$HTTPS_PORT/users" | csrf_of)"
+    p="$PA"; [[ $u == member-b ]] && p="$PB"
+    dash -b "$jar" -o /dev/null -d "_csrf=$csrf&username=$u&password=$p" "https://$DASH:$HTTPS_PORT/users"
+  done
+  login_jar "$ja" member-a "$PA"; login_jar "$jb" member-b "$PB"
+  expect "member A signs in" "$(dash -b "$ja" -o /dev/null -w '%{http_code}' "https://$DASH:$HTTPS_PORT/")" "200"
+  expect "member B signs in" "$(dash -b "$jb" -o /dev/null -w '%{http_code}' "https://$DASH:$HTTPS_PORT/")" "200"
+  read -r A_ID A_KEY <<< "$(new_member_app "$ja")"
+  read -r B_ID B_KEY <<< "$(new_member_app "$jb")"
+  [[ -n "$A_ID" && "$A_KEY" == rwy_* && -n "$B_ID" && "$B_KEY" == rwy_* && "$A_ID" != "$B_ID" ]] \
+    && pass "each member created an app and got its key" || { fail "each member created an app and got its key" "A=$A_ID B=$B_ID"; return 1; }
+  echo "$A_ID" >> "$DIR/app_ids"; echo "$B_ID" >> "$DIR/app_ids"
+  local A_HOST="verify-a.$BASE"
+  csrf="$(dash -b "$ja" "https://$DASH:$HTTPS_PORT/account" | csrf_of)"
+  local TOKEN_A TOKEN_B
+  TOKEN_A="$(dash -b "$ja" -d "_csrf=$csrf&name=verify-a&scope=deploy&days=1" "https://$DASH:$HTTPS_PORT/account/access-tokens" | grep -o 'rwu_[A-Za-z0-9_-]*' | head -1)"
+  csrf="$(dash -b "$jb" "https://$DASH:$HTTPS_PORT/account" | csrf_of)"
+  TOKEN_B="$(dash -b "$jb" -d "_csrf=$csrf&name=verify-b&scope=deploy&days=1" "https://$DASH:$HTTPS_PORT/account/access-tokens" | grep -o 'rwu_[A-Za-z0-9_-]*' | head -1)"
+  expect "each member got a deploy token" "$TOKEN_A $TOKEN_B" "rwu_"
+  # A configures and deploys through its own app key, with a secret in the environment; B gets a secret of its own.
+  curl_key() { local k="$1" m="$2" p="$3"; shift 3; dash -X "$m" "https://$DASH:$HTTPS_PORT/api/v1$p" -H "Authorization: Bearer $k" "$@"; }
+  curl_key "$A_KEY" POST /app/configure -H "Content-Type: application/json" -d '{"name":"verify-a","runtime":"node"}' >/dev/null
+  curl_key "$B_KEY" POST /app/configure -H "Content-Type: application/json" -d '{"name":"verify-b","runtime":"node"}' >/dev/null
+  curl_key "$A_KEY" PUT /app/env -H "Content-Type: application/json" -d '{"env":{"SECRET_A":"secret-of-a-111"}}' >/dev/null
+  curl_key "$B_KEY" PUT /app/env -H "Content-Type: application/json" -d '{"env":{"SECRET_B":"secret-of-b-222"}}' >/dev/null
+  make_tar v1 "$DIR/a.tar"
+  expect "A deploys its app with its own key" "$(curl_key "$A_KEY" POST /app/deploy -H "Content-Type: application/x-tar" --data-binary "@$DIR/a.tar" --max-time 900 | jq -r '.status // .error')" "deployed"
+  expect "A's app answers" "$(for _ in $(seq 1 20); do b="$(hget "$A_HOST" "https://$A_HOST:$HTTPS_PORT/")"; [[ "$b" == *sample* ]] && break; sleep 2; done; echo "$b")" "sample v1"
+  expect "B sees its own app" "$(capi "$TOKEN_B" "$B_ID" GET /app | jq -r .name)" "verify-b"
+
+  echo "-- B against A's app, through the dashboard"
+  local base="https://$DASH:$HTTPS_PORT"
+  local hdr=(-H "X-Requested-With: runway" -H "Sec-Fetch-Site: same-origin")
+  csrf="$(dash -b "$jb" "$base/" | csrf_of)"
+  refused "B cannot open A's app page" "$(code_of dash -b "$jb" "$base/apps/$A_ID")"
+  [[ "$(dash -b "$jb" -L "$base/apps/$A_ID")" == *verify-a* ]] && fail "A's app page does not show A's app to B" "the page names it" || pass "A's app page does not show A's app to B"
+  [[ "$(dash -b "$jb" "$base/")" == *verify-a* ]] && fail "B's app list does not contain A's app" "listed" || pass "B's app list does not contain A's app"
+  b="$(dash -b "$jb" "${hdr[@]}" "$base/apps/$A_ID/env/SECRET_A/value")"
+  [[ "$b" == *secret-of-a* ]] && fail "B cannot read A's env value" "the value came back" || pass "B cannot read A's env value"
+  refused "B cannot download A's source" "$(code_of dash -b "$jb" "$base/apps/$A_ID/source")"
+  for act in "env|key=PWNED&value=1" "description|description=owned" "stop|" "restart|" "rollback/1|" "rebuild|" "rescan|" "basic-auth|enabled=1&username=x&password=hackerhacker12" "scan-threshold|threshold=none" "domain|custom_domain=evil.example.test" "delete|confirm=verify-a" "purge|confirm=verify-a" "key/rotate|"; do
+    refused "B cannot POST /apps/<A>/${act%%|*}" "$(code_of dash -b "$jb" -d "_csrf=$csrf&${act#*|}" "$base/apps/$A_ID/${act%%|*}")"
+  done
+  refused "B cannot read the audit log" "$(code_of dash -b "$jb" "$base/audit")"
+  refused "B cannot open the users page" "$(code_of dash -b "$jb" "$base/users")"
+  refused "B cannot open the settings page" "$(code_of dash -b "$jb" "$base/settings")"
+
+  echo "-- B against A's app, through the API (B's own token, A's app id)"
+  for call in "GET|/app" "GET|/app/env" "GET|/app/logs" "GET|/app/status" "GET|/app/deploys" "GET|/app/scan" "GET|/app/source" "GET|/app/old-names" "PUT|/app/env" "PUT|/app/description" "POST|/app/stop" "POST|/app/rollback" "POST|/app/rebuild" "POST|/app/rotate-key" "DELETE|/app"; do
+    m="${call%%|*}"; pth="${call#*|}"
+    refused "B's token cannot $m $pth on A's app" "$(code_of capi "$TOKEN_B" "$A_ID" "$m" "$pth" -H "Content-Type: application/json" -d '{"env":{"PWNED":"1"},"confirm":"verify-a","description":"owned"}')"
+  done
+  refused "B's token cannot deploy to A's app" "$(code_of capi "$TOKEN_B" "$A_ID" POST /app/deploy -H "Content-Type: application/x-tar" --data-binary "@$DIR/v2.tar")"
+  refused "B's token cannot name A's app with ?app=" "$(code_of dash -H "Authorization: Bearer $TOKEN_B" "$base/api/v1/app?app=$A_ID")"
+  b="$(capi "$TOKEN_B" "$B_ID" GET /apps)"
+  [[ "$b" == *"$A_ID"* ]] && fail "B's app list over the API does not contain A's app" "listed" || pass "B's app list over the API does not contain A's app"
+  b="$(dash -H "Authorization: Bearer $TOKEN_B" "$base/api/v1/events?limit=200")"
+  [[ "$b" == *"$A_ID"* ]] && fail "B's events do not mention A's app" "listed" || pass "B's events do not mention A's app"
+
+  echo "-- A's app key against B"
+  expect "A's key says it is A's app, whatever app B's id is named" "$(capi "$A_KEY" "$B_ID" GET /app | jq -r .id)" "$A_ID"
+  expect "A's key with ?app=<B> still gives A's app" "$(dash -H "Authorization: Bearer $A_KEY" "$base/api/v1/app?app=$B_ID" | jq -r .id)" "$A_ID"
+  b="$(capi "$A_KEY" "$B_ID" GET /app/env)"
+  [[ "$b" == *secret-of-a* && "$b" != *secret-of-b* ]] && pass "A's key reads only A's environment" || fail "A's key reads only A's environment" "${b:0:120}"
+  refused "A's key cannot list apps (account routes need a user token)" "$(code_of capi "$A_KEY" "$B_ID" GET /apps)"
+  refused "A's key cannot create apps" "$(code_of capi "$A_KEY" "$B_ID" POST /apps)"
+  b="$(capi "$A_KEY" "$B_ID" GET /events?limit=200)"
+  [[ "$b" == *"$B_ID"* ]] && fail "A's key sees no events of B's app" "listed" || pass "A's key sees no events of B's app"
+
+  echo "-- and A's app is exactly as A left it"
+  expect "A's app still answers v1" "$(hget "$A_HOST" "https://$A_HOST:$HTTPS_PORT/")" "sample v1"
+  b="$(curl_key "$A_KEY" GET /app/env)"
+  [[ "$b" == *secret-of-a* && "$b" != *PWNED* ]] && pass "A's environment is untouched" || fail "A's environment is untouched" "${b:0:120}"
+  expect "A's app is not stopped, trashed or renamed" "$(curl_key "$A_KEY" GET /app | jq -r '.name + " " + .status')" "verify-a running"
+  expect "A's description is untouched" "$(curl_key "$A_KEY" GET /app | jq -r '.description // "none"' | grep -vc owned)" "1"
+  expect "A's scan threshold, custom domain and basic auth are untouched" "$(curl_key "$A_KEY" GET /app | jq -r '[.scan_threshold, (.custom_domain // "none")] | join(" ")')" "none"
+  expect "..., custom domain still empty" "$(curl_key "$A_KEY" GET /app | jq -r '.custom_domain // "none"')" "none"
+  expect "..., and still no basic auth in front of A's app" "$(hget "$A_HOST" -o /dev/null -w '%{http_code}' "https://$A_HOST:$HTTPS_PORT/")" "200"
+  expect "A's key still works (not rotated)" "$(curl_key "$A_KEY" GET /app -o /dev/null -w '%{http_code}')" "200"
+
+  echo "== 10. The MCP server"
+  if [[ ! -f "$ROOT/packages/mcp/dist/index.js" ]]; then
+    (cd "$ROOT" && pnpm --filter @runway/mcp build >/dev/null 2>&1) || true
+  fi
+  if [[ ! -f "$ROOT/packages/mcp/dist/index.js" ]] || ! command -v node >/dev/null; then
+    echo "SKIP  MCP: no node or no built packages/mcp/dist (run: pnpm install && pnpm mcp:build)"
+  else
+    csrf="$(dash -b "$jar" "https://$DASH:$HTTPS_PORT/account" | csrf_of)"
+    local READ_TOKEN mcp
+    READ_TOKEN="$(dash -b "$jar" -d "_csrf=$csrf&name=verify-read&scope=read&days=1" "https://$DASH:$HTTPS_PORT/account/access-tokens" | grep -o 'rwu_[A-Za-z0-9_-]*' | head -1)"
+    mkdir -p "$DIR/mcp-home"
+    mcp="$(MCP_HOME="$DIR/mcp-home" MCP_ROOT="$ROOT" RUNWAY_URL="https://$DASH:$HTTPS_PORT" MCP_TOKEN="$TOKEN" MCP_READ_TOKEN="$READ_TOKEN" MCP_PROJECT="$HERE/sample-app" MCP_APP_NAME="verify-mcp" node "$HERE/mcp-drive.mjs" 2>"$DIR/mcp.err")"
+    if ! echo "$mcp" | jq -e . >/dev/null 2>&1; then
+      fail "the MCP driver ran" "$(head -c 200 "$DIR/mcp.err")"
+    else
+      local mid; mid="$(echo "$mcp" | jq -r '.app_id')"
+      [[ -n "$mid" && "$mid" != null ]] && echo "$mid" >> "$DIR/app_ids"
+      expect "the MCP server lists the deploy tools" "$(echo "$mcp" | jq -r '.tools | join(" ")')" "runway_deploy"
+      [[ -n "$mid" && "$mid" != null ]] && pass "runway_create_app returned an app id" || fail "runway_create_app returned an app id" "$(echo "$mcp" | jq -c .create)"
+      expect "runway_configure names it" "$(echo "$mcp" | jq -r '.configure.text')" "verify-mcp.$BASE"
+      expect "runway_deploy deploys the sample project" "$(echo "$mcp" | jq -r '.deploy.text')" "deployed"
+      expect "the deployed app answers over its address" "$(for _ in $(seq 1 20); do b="$(hget "verify-mcp.$BASE" "https://verify-mcp.$BASE:$HTTPS_PORT/")"; [[ "$b" == *sample* ]] && break; sleep 2; done; echo "$b")" "sample v1"
+      expect "runway_status says it is running" "$(echo "$mcp" | jq -r '.status.text')" "running"
+      expect "runway_logs answers without an error" "$(echo "$mcp" | jq -r '.logs.isError | tostring')" "false"
+      expect "a read-only token can ask for status" "$(echo "$mcp" | jq -r '.read_status.isError | tostring')" "false"
+      expect "a read-only token is refused a deploy" "$(echo "$mcp" | jq -r '.read_deploy.isError | tostring')" "true"
+      expect "..., and the refusal says why" "$(echo "$mcp" | jq -r '.read_deploy.text')" "403"
+      expect "a read-only token cannot create an app" "$(echo "$mcp" | jq -r '.read_create.isError | tostring')" "true"
+      [[ "$mcp" == *"$TOKEN"* || "$mcp" == *"$READ_TOKEN"* ]] && fail "no token appears in anything the MCP server returned" "a token leaked" || pass "no token appears in anything the MCP server returned"
+    fi
+  fi
 
   echo
   echo "Result: $PASS passed, $FAIL failed"

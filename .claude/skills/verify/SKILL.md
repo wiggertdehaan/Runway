@@ -23,7 +23,8 @@ Or in steps, to look around in between:
 .claude/skills/verify/verify.sh down    # removes the stack, its volumes and the sample app's containers
 ```
 
-Needs `docker compose`, `curl`, `jq` and `tar`. The first run downloads images and the Trivy
+Needs `docker compose`, `curl`, `jq`, `tar` and, for the MCP step, `node` 24 and `pnpm install` done
+(the script builds `packages/mcp/dist` itself when it is missing; without it the MCP step says SKIP). The first run downloads images and the Trivy
 database (several minutes, about 1 GB of disk); later runs are faster. The whole walk takes a
 few minutes after that.
 
@@ -48,7 +49,7 @@ How it stays contained:
 | First start | `GET /setup`, `POST /setup` | A wrong setup token is refused (`error=token`); the right one creates the admin, signs in, and `/setup` then redirects to `/login`. |
 | Sign in | `POST /login` | Wrong password: no session, redirect with an error. Right password: 302 and the dashboard (`/`) opens with that cookie. Anonymous `/` redirects to sign in. |
 | Overview | `GET /overview` | 200 and the page title. |
-| Traefik-only routes | `GET /auth/verify` on the dashboard host | 403 or 404, never 200. |
+| Traefik-only routes | `GET /auth/verify` on the dashboard host | 403 (the gateway's deny rule; control's own 404 is the second lock), never 200. |
 | API token | `POST /account/access-tokens` | A `rwu_` token appears once; `GET /api/v1/me` without it is 401, with it names the admin. |
 | Create + configure | `POST /api/v1/apps`, `POST /api/v1/app/configure` | The app gets `<name>.<base domain>`. |
 | Deploy | `POST /api/v1/app/deploy` (tar) | `status: deployed`; the app answers `sample v1` on its own address; it shows on the dashboard; the scan is recorded (`warned` is expected: the sample uses the plain `node` base image and the default threshold blocks nothing); the deploy list marks one image current. |
@@ -57,6 +58,8 @@ How it stays contained:
 | Shield: sign-in (SSO) | `PUT /api/v1/app/sso` | An outsider without a session gets a 302 to the dashboard host and never sees the app body. After switching off the app is open again. |
 | Roll back | `POST /api/v1/app/rollback` | `status: rolled_back`; the app answers `sample v1`; the current image is v1's image again. |
 | Stop / start | `POST /app/stop`, `/app/start` | Stopped: visitors get 503 (the switched-off page). Started: v1 answers again after the health check. |
+| Member against member | two members, each with an app (`POST /users`, `POST /apps`) | Member B cannot open, change, deploy to, roll back, rebuild, delete, read the env, logs, source or deploy list of A's app, in the dashboard or over the API with B's own token (404 or a redirect, never data); B's lists, events and audit/users/settings pages show nothing of A. A's app key only ever reaches A (the app named in `X-Runway-App` or `?app=` is ignored), cannot list or create apps and sees no events of B. At the end A's app still answers v1, its env is unchanged, it is not stopped, renamed or deleted, and its key still works. |
+| MCP | `mcp-drive.mjs` starts `packages/mcp/dist` over stdio with an empty home | `runway_create_app`, `runway_configure`, `runway_deploy` (from the sample project), `runway_status` (running) and `runway_logs` work; a token with only the read scope can get the status but is refused `runway_deploy` and `runway_create_app` (403); no token appears in any answer. |
 | Delete | `DELETE /api/v1/app` | A wrong name is refused (`code: confirm`); the exact name moves the app to the trash (`in_trash`); the address no longer serves it; a user token gets 404 for it afterwards; the audit page lists `app_created`. |
 
 If a check fails, read the line: it says what it wanted and what it got. Then
@@ -72,8 +75,11 @@ This is local and has no real internet identity, so these are **not** exercised:
 - Real DNS, Let's Encrypt certificates, ports 80/443, a custom domain, old-name redirects.
 - Google and Microsoft sign-in, 2FA, the "require 2FA" rule, email-allowlisted SSO sign-in as a
   person who is on the list (only the outsider side is checked).
-- More than one user: that a member cannot see another member's apps.
-- The MCP server and `/mcp` skill server (they call the same API; run `pnpm test` for them).
+- The `/mcp` skill server (`rwd_` skill tokens), MCP Tasks, several Runways in one config
+  (`~/.runway/config.json`: the MCP check uses one server and an empty home on purpose) and
+  `runway_pull`.
+- Members: the check is one pair of members with one app each. Other admin-only routes, the
+  per-app e-mail allowlist and ownerless apps are not walked.
 - KEV countdown and quarantine, scheduled rebuilds, dependency and base-image updates, daily
   rescans, the webhook.
 - The host firewall rules (`scripts/egress-rules.sh`), IPv6, a real browser rendering.

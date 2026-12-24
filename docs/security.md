@@ -192,7 +192,7 @@ kept 90 days (at most 100,000), lines about people are never pruned.
 - TLS certificates come from Let's Encrypt over the HTTP-01 challenge.
 - Every app route first removes any `X-Forwarded-User` header a visitor sent, and only
   forward-auth sets it. `/auth/verify` and `/maintenance` are for Traefik only: the
-  dashboard host answers 404 for them, and a deny rule sits in front as a second lock.
+  a deny rule in the gateway answers 403 for them on the dashboard host, and if a request ever got past it, control answers 404 as a second lock.
 - Pages carry a Content Security Policy. htmx is served from Runway itself, pinned, with a
   Subresource Integrity hash.
 
