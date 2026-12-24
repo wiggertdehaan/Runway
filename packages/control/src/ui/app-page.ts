@@ -100,11 +100,18 @@ export function deployReason(d: DeployReasonInput): string | null {
   const high = counts.high ?? 0;
   if (d.status === "blocked") {
     return crit + high > 0
-      ? `Blocked by the scan: ${crit} critical, ${high} high`
+      ? `Blocked by the scan: ${crit} critical, ${high} high. Use a newer base image, or lower the threshold on purpose`
       : "Blocked by the scan";
   }
   if (d.status === "warned") {
-    return crit + high > 0 ? `Went live with ${crit} critical, ${high} high` : "Went live with scan warnings";
+    let unfixed = 0;
+    try {
+      unfixed = d.scan_summary ? Number((JSON.parse(d.scan_summary) as { unfixed_critical?: number }).unfixed_critical ?? 0) || 0 : 0;
+    } catch {
+      /* the counts above already ignore an unreadable summary */
+    }
+    const noFix = unfixed > 0 ? `; ${unfixed} critical ${unfixed === 1 ? "has" : "have"} no published fix yet` : "";
+    return crit + high > 0 ? `Went live with ${crit} critical, ${high} high${noFix}` : "Went live with scan warnings";
   }
   if (d.status === "failed") {
     const last = (d.log ?? "")

@@ -248,7 +248,7 @@ import {
 } from "./security-view.js";
 import { rescanApp } from "../deploy/periodic-scanner.js";
 import { activeRescan, endRescan, tryBeginRescan } from "../deploy/rescan-guard.js";
-import { THRESHOLDS, isValidThreshold, effectiveThreshold, type Threshold, type ScanResult, type Finding } from "../deploy/scan.js";
+import { THRESHOLDS, THRESHOLD_LABELS, isValidThreshold, effectiveThreshold, type Threshold, type ScanResult, type Finding } from "../deploy/scan.js";
 import { appBasicAuth, buildHtpasswd, writeAppRoute } from "../deploy/gateway.js";
 import { getAppAllowedEmails, addAppAllowedEmail, removeAppAllowedEmail } from "../db/app-emails.js";
 import { appContainerName, destroyApp, rollbackApp } from "../deploy/index.js";
@@ -1467,14 +1467,7 @@ function renderScanSection(
 ): string {
   const thresholdOptions = THRESHOLDS.map((t) => {
     const selected = app.scan_threshold === t ? " selected" : "";
-    const labels: Record<Threshold, string> = {
-      none: "None — never block (warn only)",
-      low: "Low — block on any finding",
-      medium: "Medium — block on medium+ findings",
-      high: "High — block on high/critical",
-      critical: "Critical — block only on critical",
-    };
-    return `<option value="${t}"${selected}>${escapeHtml(labels[t])}</option>`;
+    return `<option value="${t}"${selected}>${escapeHtml(THRESHOLD_LABELS[t])}</option>`;
   }).join("");
 
   const serverFloor = (getSetting("min_scan_threshold") ?? "none") as Threshold;
@@ -3352,14 +3345,8 @@ webRoutes.get("/settings", async (c) => {
                 <select name="threshold" style="flex:1">
                   ${THRESHOLDS.map((t) => {
                     const sel = t === minScanThreshold ? " selected" : "";
-                    const labels: Record<string, string> = {
-                      none: "None — no server-wide floor",
-                      low: "Low — block on any finding",
-                      medium: "Medium — block on medium+",
-                      high: "High — block on high/critical",
-                      critical: "Critical — block only on critical",
-                    };
-                    return `<option value="${t}"${sel}>${escapeHtml(labels[t] ?? t)}</option>`;
+                    const label = t === "none" ? "None: no server-wide floor" : THRESHOLD_LABELS[t];
+                    return `<option value="${t}"${sel}>${escapeHtml(label)}</option>`;
                   }).join("")}
                 </select>
                 <button type="submit">Save</button>

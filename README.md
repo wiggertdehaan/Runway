@@ -218,7 +218,7 @@ What Runway does:
 - **Apps are isolated.** One Docker network per app, reduced Linux capabilities,
   `no-new-privileges`, a process limit and rotated logs. Traefik has no Docker socket.
 - **Every deploy is scanned** with Trivy (image CVEs, secrets in source, Dockerfile
-  misconfigurations) against a threshold you set, and running apps are rescanned daily.
+  misconfigurations) against a threshold you can set (new apps block critical findings that have a fix by default), and running apps are rescanned daily.
 - **Actively exploited vulnerabilities** (CISA KEV) start a countdown, then a last rebuild,
   then a quarantine behind a maintenance page.
 - **People.** Passwords hashed with scrypt, host-only session cookies, CSRF protection,

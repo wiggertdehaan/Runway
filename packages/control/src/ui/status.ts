@@ -125,6 +125,8 @@ function resolve(dbStatus: string, containerState: string | null | undefined): R
 interface ScanSummary {
   status?: string;
   counts?: Record<string, number>;
+  /** Critical vulnerabilities that went live because nobody has published a fix (threshold critical-fixable). */
+  unfixed_critical?: number;
 }
 
 function parseScan(raw: string | null | undefined): ScanSummary | null {
@@ -178,7 +180,8 @@ function scanChip(scan: ScanSummary): SecurityChip | null {
     case "warned": {
       const serious = crit + high;
       if (serious > 0) {
-        return { tone: "warn", label: plural(serious, "issue"), detail: otherNote, target: "scan" };
+        const unfixed = Number(scan.unfixed_critical) > 0 ? `no fix yet for ${Number(scan.unfixed_critical)} critical` : null;
+        return { tone: "warn", label: plural(serious, "issue"), detail: [unfixed, otherNote].filter(Boolean).join(", ") || null, target: "scan" };
       }
       return { tone: "neutral", label: `${other} low`, detail: null, target: "scan" };
     }

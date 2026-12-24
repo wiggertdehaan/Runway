@@ -1,6 +1,7 @@
 import type { SQLInputValue } from "node:sqlite";
 import { customAlphabet, nanoid } from "nanoid";
 import { db } from "./index.js";
+import { NEW_APP_SCAN_THRESHOLD as NEW_THRESHOLD, type Threshold } from "../deploy/scan.js";
 import { normalizeHost } from "./domain-index.js";
 import {
   hashToken,
@@ -104,6 +105,13 @@ export function isConfigured(app: App): boolean {
  * never kept as the owner (S13: a name is not an identity). A string that
  * matches no account gives an app without an owner.
  */
+/**
+ * The scan threshold a NEW app starts with: a critical finding that has a published fix blocks a deploy. Apps that exist keep what they have
+ * (the column default stays 'none', which is what rows from before this had), so only this INSERT changes anything.
+ * Every way an app comes into being (dashboard, API, MCP) goes through createApp.
+ */
+export const NEW_APP_SCAN_THRESHOLD: Threshold = NEW_THRESHOLD;
+
 export function createApp(owner?: { id: string; username: string } | string): App {
   const id = generateAppId();
   const api_key = newToken("app-key");
@@ -117,15 +125,16 @@ export function createApp(owner?: { id: string; username: string } | string): Ap
   // S10: only the hash is stored. The plaintext leaves this function once, on
   // the returned object, for the caller to show to the person who asked.
   db.prepare(
-    `INSERT INTO apps (id, api_key, api_key_hash, api_key_hint, name, runtime, created_by, owner_user_id)
-     VALUES (?, ?, ?, ?, NULL, NULL, ?, ?)`
+    `INSERT INTO apps (id, api_key, api_key_hash, api_key_hint, name, runtime, created_by, owner_user_id, scan_threshold)
+     VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?)`
   ).run(
     id,
     placeholderFor(id),
     hashToken(api_key),
     tokenHint(api_key),
     ref?.username ?? (typeof owner === "string" ? owner : null),
-    ref?.id ?? null
+    ref?.id ?? null,
+    NEW_APP_SCAN_THRESHOLD
   );
 
   return { ...getApp(id)!, api_key };

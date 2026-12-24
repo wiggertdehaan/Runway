@@ -746,11 +746,18 @@ and also stored per deploy on the server.
 ### Blocking behavior
 
 Each app has a \`scan_threshold\`. The scan always runs; the threshold
-only controls when a deploy is *halted*:
+only controls when a deploy is *halted*. **A new app starts at \`critical-fixable\`**
+(apps from before that keep their own value; read it in \`GET /app\`):
 
-- \`none\` (default) — never block, just report findings.
+- \`none\` — never block, just report findings (apps created before the default changed keep this).
 - \`low\` / \`medium\` / \`high\` / \`critical\` — block the deploy if any
-  finding meets or exceeds that severity.
+  finding meets or exceeds that severity (\`critical\` also when no fix exists yet).
+- \`critical-fixable\` — block only a critical finding that has a published fix.
+  A critical vulnerability nobody has fixed yet (Trivy shows no fixed version, for
+  example a Debian "will not fix") does **not** block: the deploy goes live with
+  status \`warned\` and the answer carries a \`notice\` and \`unfixed_critical\`
+  (the ids). Do not read \`deployed\` as "clean": tell the user about the notice.
+  A secret or a Dockerfile problem always counts as fixable.
 
 When a deploy is blocked, the response is HTTP **409** with:
 
@@ -760,11 +767,20 @@ When a deploy is blocked, the response is HTTP **409** with:
   "image_tag": "runway-app-xxx:latest",
   "deploy_id": 42,
   "scan": { "...": "..." },
-  "hint": "Fix the findings, lower scan_threshold, or deploy again. ..."
+  "explanation": { "summary": "...", "findings": [{"id":"CVE-…","package":"…","installed_version":"…","fixed_in":"…"}], "fix_available": true, "unfixable": false, "advice": ["..."] },
+  "hint": "What to do, in words ..."
 }
 \`\`\`
 
-The existing container keeps running — nothing is replaced on block.
+The existing container keeps running — nothing is replaced on block. Read
+\`explanation\` and \`hint\`: they name the finding, say whether a fix is published
+and what to do. With a fix: build on a newer base image or update the package. A
+threshold of \`critical\` (set on purpose) also blocks a finding with no fix yet: use a
+different base image (Alpine-based or distroless; Debian-based ones share most
+packages), or ask the owner for \`critical-fixable\`. Lowering \`scan_threshold\` to get
+a deploy through is the owner's decision, so ask before you do it. Rebuilds of a
+running app are not held to the threshold (they only have to be not worse than what
+runs), so a running app does not go offline because of it.
 The built image is retained so you can inspect the full report:
 
 \`\`\`bash

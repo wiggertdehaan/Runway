@@ -279,11 +279,28 @@ replaces the old one, in three passes:
 - **Dockerfile misconfigurations**: running as root, no `HEALTHCHECK`, remote
   `ADD` and similar.
 
-Each app has a `scan_threshold` (`none`, `low`, `medium`, `high`, `critical`).
-When a finding meets it the deploy is blocked: the image is built but never
-started and the running container keeps serving. Findings are in the deploy
+Each app has a `scan_threshold` (`none`, `low`, `medium`, `high`, `critical`,
+`critical-fixable`). **A new app starts at `critical-fixable`**: a critical finding that has
+a published fix blocks its deploys, while a critical vulnerability nobody has fixed yet (an
+unfixed Debian package such as the zlib one in `node:24-slim`, say) lets the deploy go live
+with status `warned` and a notice in the answer, on the app page and in the MCP. `critical`
+blocks both. Apps that existed before this default was introduced keep the threshold they had
+(usually `none`), and an owner or admin can change it per app at any time. When a finding meets the
+threshold the deploy is blocked: the image is built but never started and the running
+container keeps serving. The answer says in plain words which finding blocked it,
+whether a fix is published, and what to do: build on a newer base image, use a different
+base image when a stricter threshold blocks something with no fix yet (Alpine-based or
+distroless; Debian-based images share most packages), or lower the threshold on purpose. Findings are in the deploy
 response, on the app page and in `runway_get_scan`. An admin-set **scan floor**
 under **Settings** is the lowest threshold any app may use.
+
+Only a deploy someone starts is held to the threshold. A rebuild (scheduled, manual,
+base-image patch or dependency update) has its own gate, "not worse than what runs and
+healthy", and the daily rescan only reports, so a running app never goes offline because
+its threshold is `critical-fixable` or `critical`. With `critical-fixable` a critical vulnerability
+with no fix published does not stop a deploy at all; with `critical` it can be deployed only by
+choosing another base image or by lowering the threshold, and the app that is already running is
+untouched meanwhile.
 
 A background rescan runs Trivy against every running app's image once a day (see
 `PERIODIC_SCAN_INTERVAL_HOURS`), so CVEs published after the gate still show up.
