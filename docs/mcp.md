@@ -132,8 +132,17 @@ users can read it.
 - An unknown field is an error, so a typo cannot silently mean "no token".
 
 With one server you can skip the file: `RUNWAY_URL` plus `RUNWAY_TOKEN` in the
-environment works. With neither a file nor `RUNWAY_TOKEN`, the per-app mode above
-is used, unchanged.
+environment works. **When both are set they take precedence over the config file**,
+also when the file exists: the one Runway from the environment is the only one
+available and the file is not read, which makes it safe to aim a test or a one-off job
+at a single server. Setting only one of the two is an error that says so, never a
+silent fall back to the file or to something else; `RUNWAY_CONFIG` together with the
+pair is an error too, because both name a Runway. With neither a file nor
+`RUNWAY_TOKEN`, the per-app mode above is used, unchanged (`RUNWAY_URL` plus
+`RUNWAY_APP_KEY` still gives way to a config file, with a warning).
+`runway_list_runways` shows where the servers came from (`config_source`: the
+environment, the config file, or the per-app environment variables, and what exists
+but was not used) and `runway_status` carries the same line; neither ever shows a token.
 
 **3. Register it.** Build once (`pnpm install && pnpm mcp:build`), then:
 

@@ -17,7 +17,7 @@ export const SERVER_B: ServerConfig = { name: "beta", url: "https://beta.example
 export const SERVER_C: ServerConfig = { name: "gamma", url: "https://gamma.example.net", appKeys: { appxone: APP_KEY_X, appytwo: APP_KEY_Y } };
 
 export function registryOf(...servers: ServerConfig[]): RunwayRegistry {
-  const config: LoadedConfig = { mode: "config", servers, warnings: [], source: "test" };
+  const config: LoadedConfig = { mode: "config", servers, warnings: [], source: "test", via: { kind: "config_file", detail: "test" } };
   return new RunwayRegistry(config);
 }
 
@@ -27,6 +27,7 @@ export function legacyRegistry(url = "https://legacy.example.com", key = APP_KEY
     servers: [{ name: "default", url, appKeys: {}, legacyKey: key }],
     warnings: [],
     source: "legacy environment",
+    via: { kind: "legacy_environment", detail: "RUNWAY_URL + RUNWAY_APP_KEY" },
   });
 }
 

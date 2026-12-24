@@ -41,6 +41,15 @@ export interface ServerConfig {
   legacyKey?: string;
 }
 
+/** Where the servers came from, in words an agent can show a person. Never holds a credential. */
+export interface ConfigVia {
+  kind: "environment" | "config_file" | "legacy_environment";
+  /** Which variables or which file (the home folder shown as ~). */
+  detail: string;
+  /** Something that exists but was NOT used, so a person is not surprised by which Runway they are talking to. */
+  not_used?: string;
+}
+
 export interface LoadedConfig {
   /** `legacy`: one app key from env, as before. `config`: servers from a file or from RUNWAY_TOKEN. */
   mode: "legacy" | "config";
@@ -49,6 +58,7 @@ export interface LoadedConfig {
   warnings: string[];
   /** Where the config came from, for messages: a path, "environment" or "legacy environment". */
   source: string;
+  via: ConfigVia;
 }
 
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -63,8 +73,19 @@ export const LEGACY_MISSING_MESSAGE =
   "Missing required environment variables: RUNWAY_URL and RUNWAY_APP_KEY " +
   "(or set RUNWAY_URL and RUNWAY_TOKEN, or write ~/.runway/config.json for several Runway servers)";
 
+/** A path with the home folder shortened to ~ (the answer goes to a model and into logs). */
+export function shortPath(path: string, env: NodeJS.ProcessEnv = process.env): string {
+  const home = homeOf(env);
+  return home && (path === home || path.startsWith(`${home}/`) || path.startsWith(`${home}\\`)) ? `~${path.slice(home.length)}` : path;
+}
+
+/** The home folder of the environment we were given (HOME / USERPROFILE), else this process's. */
+function homeOf(env: NodeJS.ProcessEnv): string {
+  return (env.HOME && env.HOME.trim()) || (env.USERPROFILE && env.USERPROFILE.trim()) || homedir();
+}
+
 export function defaultConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  return env.RUNWAY_CONFIG && env.RUNWAY_CONFIG.trim() ? env.RUNWAY_CONFIG : join(homedir(), ".runway", "config.json");
+  return env.RUNWAY_CONFIG && env.RUNWAY_CONFIG.trim() ? env.RUNWAY_CONFIG : join(homeOf(env), ".runway", "config.json");
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -240,12 +261,48 @@ export function loadRunwayConfig(env: NodeJS.ProcessEnv = process.env): LoadedCo
   const warnings: string[] = [];
   const explicit = env.RUNWAY_CONFIG && env.RUNWAY_CONFIG.trim() ? env.RUNWAY_CONFIG : undefined;
   const path = defaultConfigPath(env);
+  const fileExists = existsSync(path);
 
-  if (explicit && !existsSync(path)) {
+  if (explicit && !fileExists) {
     throw new ConfigError(`RUNWAY_CONFIG points to ${path}, but there is no such file.`);
   }
 
-  if (existsSync(path)) {
+  // 1. RUNWAY_URL + RUNWAY_TOKEN, both set: that server, and nothing else. They go before a config file, so that a test
+  //    or a one-off job can aim at one Runway without a stray ~/.runway/config.json deciding otherwise. Only one of the
+  //    two is an error, never a silent fall back to something else.
+  if (env.RUNWAY_TOKEN) {
+    if (!env.RUNWAY_URL) {
+      throw new ConfigError(
+        "RUNWAY_TOKEN is set but RUNWAY_URL is not. Set both (together they take precedence over the config file), or unset RUNWAY_TOKEN."
+      );
+    }
+    if (env.RUNWAY_APP_KEY) {
+      throw new ConfigError("Both RUNWAY_APP_KEY and RUNWAY_TOKEN are set. Use one: an app key serves one app, a user token serves all your apps.");
+    }
+    if (explicit) {
+      throw new ConfigError(
+        `RUNWAY_CONFIG (${path}) and RUNWAY_URL + RUNWAY_TOKEN are both set, and both say which Runway to use. Unset one of them.`
+      );
+    }
+    const name = env.RUNWAY_NAME && env.RUNWAY_NAME.trim() ? env.RUNWAY_NAME.trim() : "default";
+    const servers = parseConfig({ runways: [{ name, url: env.RUNWAY_URL, token_env: "RUNWAY_TOKEN" }] }, env);
+    const via: ConfigVia = { kind: "environment", detail: "RUNWAY_URL + RUNWAY_TOKEN" };
+    if (fileExists) {
+      via.not_used = `the config file ${shortPath(path, env)} exists but is not used while RUNWAY_URL and RUNWAY_TOKEN are set`;
+      warnings.push(`RUNWAY_URL and RUNWAY_TOKEN are used. The config file ${shortPath(path, env)} is NOT used: only the one Runway from the environment is available.`);
+    }
+    return { mode: "config", servers, warnings, source: "environment", via };
+  }
+
+  // 2. A URL with no token and no app key, next to a config file: do not guess which of the two was meant.
+  if (env.RUNWAY_URL && !env.RUNWAY_APP_KEY && fileExists) {
+    throw new ConfigError(
+      `RUNWAY_URL is set but RUNWAY_TOKEN is not. Set both to use that Runway, or unset RUNWAY_URL to use the config file ${shortPath(path, env)}.`
+    );
+  }
+
+  // 3. The config file.
+  if (fileExists) {
     let text: string;
     try {
       text = readFileSync(path, "utf8");
@@ -273,29 +330,16 @@ export function loadRunwayConfig(env: NodeJS.ProcessEnv = process.env): LoadedCo
     } catch {
       // cannot stat: nothing to warn about
     }
-    if (env.RUNWAY_URL || env.RUNWAY_APP_KEY || env.RUNWAY_TOKEN) {
+    const via: ConfigVia = { kind: "config_file", detail: shortPath(path, env) };
+    if (env.RUNWAY_URL || env.RUNWAY_APP_KEY) {
+      const ignored = "RUNWAY_URL and RUNWAY_APP_KEY are ignored because the config file is used.";
       warnings.push(`RUNWAY_URL, RUNWAY_APP_KEY and RUNWAY_TOKEN are ignored because the config file ${path} is used.`);
+      via.not_used = ignored;
     }
-    return { mode: "config", servers, warnings, source: path };
+    return { mode: "config", servers, warnings, source: path, via };
   }
 
-  // No file. A user token from the environment: one server, still "config" mode (it needs an app per call).
-  if (env.RUNWAY_TOKEN) {
-    if (env.RUNWAY_APP_KEY) {
-      throw new ConfigError("Both RUNWAY_APP_KEY and RUNWAY_TOKEN are set. Use one: an app key serves one app, a user token serves all your apps.");
-    }
-    if (!env.RUNWAY_URL) {
-      throw new ConfigError("RUNWAY_TOKEN is set but RUNWAY_URL is not.");
-    }
-    const name = env.RUNWAY_NAME && env.RUNWAY_NAME.trim() ? env.RUNWAY_NAME.trim() : "default";
-    const servers = parseConfig(
-      { runways: [{ name, url: env.RUNWAY_URL, token_env: "RUNWAY_TOKEN" }] },
-      env
-    );
-    return { mode: "config", servers, warnings, source: "environment" };
-  }
-
-  // The old way: one app key. Exactly as before, no new validation.
+  // 4. The old way: one app key. Exactly as before, no new validation.
   if (!env.RUNWAY_URL || !env.RUNWAY_APP_KEY) {
     throw new ConfigError(LEGACY_MISSING_MESSAGE);
   }
@@ -304,5 +348,6 @@ export function loadRunwayConfig(env: NodeJS.ProcessEnv = process.env): LoadedCo
     servers: [{ name: "default", url: env.RUNWAY_URL.replace(/\/$/, ""), appKeys: {}, legacyKey: env.RUNWAY_APP_KEY }],
     warnings,
     source: "legacy environment",
+    via: { kind: "legacy_environment", detail: "RUNWAY_URL + RUNWAY_APP_KEY" },
   };
 }
